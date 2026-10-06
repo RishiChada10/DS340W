@@ -315,8 +315,102 @@ try({
   png("results/figures/03_importance_xgboost.png", width = 900, height = 650)
   print(plot(imp)); dev.off()
   png("results/figures/03_pdp_xgboost.png", width = 900, height = 650)
-  print(plot(pdp)); dev.off()
+  print(plot(pdp) +
+          ggplot2::labs(x = "Feature value (angle in degrees, distance in metres)"))
+  dev.off()
 }, silent = TRUE)
+
+
+# ---- 8. Calibration gap: our models vs Understat ------------------------------
+
+# Section 5 shows each family against the diagonal; this puts Understat's xG on
+# the same footing. For every decile, gap = mean_pred - actual_rate (positive =
+# over-predicts). All four are binned on the same rows (test shots that have an
+# Understat value) so the deciles are comparable. Same caveat as section 3:
+# Understat is scoring in-sample.
+
+if (!all(is.na(test_m$xg_understat))) {
+  ok <- !is.na(test_m$xg_understat)
+
+  gap_preds <- c(lapply(preds, function(p) p[ok]),
+                 list(understat_xG = test_m$xg_understat[ok]))
+
+  calib_vs_us <- bind_rows(lapply(names(gap_preds), function(nm) {
+    calibration_table(test_m$status[ok], gap_preds[[nm]]) %>% mutate(model = nm)
+  })) %>%
+    mutate(model = factor(model, levels = names(gap_preds)))
+
+  # Per decile: how much further from the diagonal each of our models sits
+  # than Understat does. Negative = ours is better calibrated in that decile.
+  us_gap <- calib_vs_us %>%
+    filter(model == "understat_xG") %>%
+    select(bin, us_gap = gap)
+
+  gap_diff <- calib_vs_us %>%
+    filter(model != "understat_xG") %>%
+    left_join(us_gap, by = "bin") %>%
+    mutate(abs_gap_diff = abs(gap) - abs(us_gap)) %>%
+    droplevels()
+
+  gap_summary <- calib_vs_us %>%
+    group_by(model) %>%
+    summarise(mean_abs_gap = mean(abs(gap)),
+              max_abs_gap  = max(abs(gap)), .groups = "drop")
+
+  cat("\n--- Calibration gap vs Understat (same test rows) ---\n")
+  print(as.data.frame(gap_summary))
+  write_csv(calib_vs_us, "results/03_calibration_vs_understat.csv")
+  write_csv(gap_summary, "results/03_calibration_gap_summary.csv")
+
+  model_cols <- c(logistic_regression = "#2a78d6", random_forest = "#eb6834",
+                  xgboost = "#1baf7a", understat_xG = "#4a3aa7")
+
+  # Plot 1: signed gap by decile, all four models on one zero line.
+  gap_plot <- ggplot2::ggplot(
+      calib_vs_us,
+      ggplot2::aes(x = bin, y = gap * 100, colour = model,
+                   linetype = model == "understat_xG")) +
+    ggplot2::geom_hline(yintercept = 0, colour = "grey50") +
+    ggplot2::geom_line(linewidth = 0.8) +
+    ggplot2::geom_point(size = 2.5) +
+    ggplot2::scale_x_continuous(breaks = 1:10) +
+    ggplot2::scale_colour_manual(values = model_cols) +
+    ggplot2::scale_linetype_manual(values = c(`FALSE` = "solid",
+                                              `TRUE` = "dashed"),
+                                   guide = "none") +
+    ggplot2::labs(title    = "Calibration gap by decile: our models vs Understat",
+                  subtitle = "Above 0 = over-predicts, below 0 = under-predicts",
+                  x = "Predicted-xG decile", y = "Gap (percentage points)",
+                  colour = "Model") +
+    ggplot2::theme_minimal(base_size = 13) +
+    ggplot2::theme(legend.position = "bottom",
+                   panel.grid.minor = ggplot2::element_blank())
+
+  # Plot 2: |gap| difference vs Understat, one bar per model per decile.
+  diff_plot <- ggplot2::ggplot(
+      gap_diff, ggplot2::aes(x = factor(bin), y = abs_gap_diff * 100,
+                             fill = model)) +
+    ggplot2::geom_hline(yintercept = 0, colour = "grey50") +
+    ggplot2::geom_col(position = ggplot2::position_dodge(width = 0.8),
+                      width = 0.75, colour = "white", linewidth = 0.3) +
+    ggplot2::scale_fill_manual(values = model_cols) +
+    ggplot2::labs(title    = "Calibration error relative to Understat",
+                  subtitle = "|gap| ours - |gap| Understat; below 0 = ours is closer to the diagonal",
+                  x = "Predicted-xG decile",
+                  y = "Difference in |gap| (percentage points)",
+                  fill = "Model") +
+    ggplot2::theme_minimal(base_size = 13) +
+    ggplot2::theme(legend.position = "bottom",
+                   panel.grid.major.x = ggplot2::element_blank(),
+                   panel.grid.minor   = ggplot2::element_blank())
+
+  print(gap_plot)
+  print(diff_plot)
+  ggplot2::ggsave("results/figures/03_calibration_gap_vs_understat.png",
+                  gap_plot, width = 8, height = 5.5, dpi = 150, bg = "white")
+  ggplot2::ggsave("results/figures/03_calibration_gap_diff_vs_understat.png",
+                  diff_plot, width = 8, height = 5.5, dpi = 150, bg = "white")
+}
 
 
 cat("\n------------------------------------------------------------\n")

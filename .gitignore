@@ -1,0 +1,15 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+
+# Generated or local-only; regenerate with run_all.R / 05 / 06
+data/
+results/
+output/
+catboost_info/
+reference/
+paper_baseline/
+*.zip
+.RDataTmp
+Rplots.pdf
