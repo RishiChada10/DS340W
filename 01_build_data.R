@@ -17,6 +17,23 @@
 # the paper's two spatial features, tags each shot with an era, splits ONCE,
 # and writes covariate-drift diagnostics. Nothing downstream re-splits.
 #
+# CHANGED FOR 07_aggregated_profiles.R (columns only, never rows):
+#   - The shot location X, Y is now kept in shot_stats.csv and every split.
+#     07 moves shots around the pitch and recomputes distance AND angle from
+#     the new location, so it needs the location itself, not just the two
+#     features derived from it.
+#   - player, h_team and a_team are kept too, so figures can say
+#     "Lionel Messi" and "Schalke 04" instead of a numeric id.
+#   - worldfootballR is only loaded when a league actually has to be
+#     downloaded. The package is archived; once data/raw_by_league/ is
+#     populated this script runs without it.
+#   None of this touches the RNG or the row order, so train / test /
+#   validation / out-of-time contain exactly the same shots as before. Section
+#   10 now checks that against the previous split files, if present, before
+#   overwriting them, and stops if any set would change.
+#   None of the new columns is a model feature: 02_model_utils.R selects
+#   FEATURES by name, so 03-06 are unaffected.
+#
 # Outputs:
 #   data/splits/train.csv                 2014-2020, 70%
 #   data/splits/test.csv                  2014-2020, 20%
@@ -40,7 +57,21 @@
 
 # ---- 2. Libraries and folders -------------------------------------------------
 
-library(worldfootballR)
+leagues      <- c("EPL", "La liga", "Serie A", "Bundesliga", "Ligue 1")
+league_paths <- file.path("data/raw_by_league",
+                          paste0(gsub(" ", "_", leagues), ".csv"))
+
+# worldfootballR is only needed to download. It is attached here, before
+# set.seed(), exactly where the earlier version attached it, so the RNG state
+# reaching the split is the same whether or not it gets loaded.
+if (!all(file.exists(league_paths))) {
+  if (!requireNamespace("worldfootballR", quietly = TRUE)) {
+    stop("Some leagues are not downloaded yet and worldfootballR is not ",
+         "installed.\nRun the install block in section 1 once, or copy the ",
+         "data/raw_by_league/ folder from a machine that has it.")
+  }
+  library(worldfootballR)
+}
 library(dplyr)
 library(readr)
 
@@ -48,6 +79,10 @@ SEED              <- 2026   # fixes the split; do not change after the first run
 PAPER_LAST_SEASON <- 2020   # Understat labels the 2020-21 season as "2020"
 P_TRAIN           <- 0.70
 P_TEST            <- 0.20   # validation takes the remainder
+
+# Section 10 refuses to overwrite existing split files with a split that puts
+# different shots in any set. Set TRUE only to re-split on purpose.
+ALLOW_SPLIT_CHANGE <- FALSE
 
 set.seed(SEED)
 
@@ -57,8 +92,6 @@ dir.create("results",            recursive = TRUE, showWarnings = FALSE)
 
 
 # ---- 3. Load the shot data ----------------------------------------------------
-
-leagues <- c("EPL", "La liga", "Serie A", "Bundesliga", "Ligue 1")
 
 cat("Loading", length(leagues), "leagues.\n\n")
 
@@ -242,6 +275,16 @@ keep_cols <- c("status", "minute", "h_a", "situation", "shotType", "lastAction",
                "xg_understat")
 if ("date" %in% names(shot_stats)) keep_cols <- c(keep_cols, "date")
 
+# Shot location, kept for 07_aggregated_profiles.R. X runs along the pitch
+# (1 = the goal line being attacked), Y across it, both as proportions; the
+# features above use a 105 x 68 pitch. Metadata only, never a predictor.
+keep_cols <- c(keep_cols, "X", "Y")
+
+# Names for labelling figures. Optional: older archive versions may lack them.
+for (v in c("player", "h_team", "a_team")) {
+  if (v %in% names(shot_stats)) keep_cols <- c(keep_cols, v)
+}
+
 shot_stats <- shot_stats %>% select(all_of(keep_cols))
 
 write_csv(shot_stats, "data/shot_stats.csv")
@@ -373,6 +416,52 @@ validation <- paper_era %>% filter(split == "validation") %>% select(-split)
 # Out-of-time ids continue where the paper era stopped, so row_id stays unique
 # across all four files.
 oot <- extension %>% mutate(row_id = nrow(paper_era) + row_number())
+
+# Guard against silently changing the split. If split files already exist,
+# the new assignment must put exactly the same shots in each set (same row_id,
+# match, outcome, minute and distance). Adding columns, as this version does,
+# passes. A different archive download or a changed seed does not, and would
+# invalidate every result 03-06 computed on the old split, so stop instead of
+# overwriting unless that is deliberate.
+split_paths <- c(train      = "data/splits/train.csv",
+                 test       = "data/splits/test.csv",
+                 validation = "data/splits/validation_UNSEEN.csv",
+                 oot        = "data/splits/oot_2021_plus_UNSEEN.csv")
+new_sets <- list(train = train, test = test, validation = validation, oot = oot)
+
+split_fingerprint <- function(df) {
+  df <- as.data.frame(df)[, c("row_id", "match_id", "status", "minute",
+                              "distanceToGoal")]
+  df <- df[order(df$row_id), ]
+  df[] <- lapply(df, function(x) round(as.numeric(x), 6))
+  rownames(df) <- NULL
+  df
+}
+
+if (all(file.exists(split_paths))) {
+  unchanged <- vapply(names(split_paths), function(s) {
+    old <- read_csv(split_paths[[s]], show_col_types = FALSE,
+                    col_select = c("row_id", "match_id", "status", "minute",
+                                   "distanceToGoal"))
+    isTRUE(all.equal(split_fingerprint(old), split_fingerprint(new_sets[[s]]),
+                     check.attributes = FALSE, tolerance = 1e-6))
+  }, logical(1))
+
+  if (all(unchanged)) {
+    cat("\nSplit check: every set holds exactly the same shots as the files",
+        "already in data/splits/.\n")
+  } else if (ALLOW_SPLIT_CHANGE) {
+    cat("\nSplit check: the split CHANGED for:",
+        paste(names(unchanged)[!unchanged], collapse = ", "),
+        "\nALLOW_SPLIT_CHANGE is TRUE, so the files are overwritten. Rerun 03-07.\n")
+  } else {
+    stop("The new split differs from the files already in data/splits/ for: ",
+         paste(names(unchanged)[!unchanged], collapse = ", "),
+         ".\nResults from 03-06 were computed on the old split. If the change ",
+         "is deliberate, set ALLOW_SPLIT_CHANGE <- TRUE in section 2 and rerun.")
+  }
+}
+rm(new_sets)
 
 write_csv(train,      "data/splits/train.csv")
 write_csv(test,       "data/splits/test.csv")
@@ -552,6 +641,8 @@ cat("data/splits/test.csv                     2014-2020, 20%\n")
 cat("data/splits/validation_UNSEEN.csv        2014-2020, 10%\n")
 cat("data/splits/oot_2021_plus_UNSEEN.csv     2021+, enhancement (a)\n")
 cat("data/splits/factor_levels.csv            encoding contract\n")
+cat("  (every shot file now also carries X, Y and, if the archive has them,\n")
+cat("   player / h_team / a_team - metadata for 07, never model features)\n")
 cat("results/01_split_summary.csv\n")
 cat("results/01_drift_by_season.csv\n")
 cat("results/01_season_coverage.csv\n")

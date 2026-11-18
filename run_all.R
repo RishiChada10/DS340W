@@ -100,7 +100,7 @@ cat("\nKey tables for the report:\n")
 cat("  results/01_drift_psi.csv        covariate shift, paper era -> 2021+\n")
 cat("  results/03_test_metrics.csv     model-family comparison, enhancement (c)\n")
 cat("  results/03_cv_summary.csv       is the ranking stable across folds\n")
-cat("  results/04_drift_table.csv      the headline of enhancement (a)\n")
+cat("  results/04_drift_table.csv      the headline of enhancement (a)\n")H
 cat("  results/04_shap_drift.csv       what the model leans on, by era\n")
 
 cat("\nStill closed: data/splits/validation_UNSEEN.csv\n")

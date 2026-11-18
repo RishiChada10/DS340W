@@ -128,7 +128,7 @@ print(as.data.frame(delong))
 write_csv(delong, "results/03_delong_tests.csv")
 
 #XGBoost's advantage is statistically significant but practically negligible.
-#A logistic regression recovers 99.5% of the achievable discrimination on this feature set.
+#A logistic regression recovers 99.7% of the achievable discrimination on this feature set.
 
 
 # ---- 5. Calibration by decile -------------------------------------------------
@@ -176,24 +176,26 @@ ggplot2::ggsave("results/figures/03_calibration_deciles.png", calib_plot,
 # gap = mean_pred - actual_rate, so positive means the model over-predicts.
 #
 # All three families are well calibrated overall. Every decile sits within
-# 2.5 percentage points of the diagonal, so a 0.20 xG shot really does go in
-# about 20% of the time. Mean absolute gap across deciles: xgboost 0.0038,
-# random forest 0.0043, logistic regression 0.0076.
+# 2 percentage points of the diagonal, so a 0.20 xG shot really does go in
+# about 20% of the time. Mean absolute gap across deciles: logistic regression
+# 0.0027, xgboost 0.0038, random forest 0.0043.
 #
-
-# log reg overpredicts early deciles and underpredicts later deciles
+# Logistic regression was the worst calibrated (0.0076) when distance and
+# angle entered linearly: it over-predicted deciles 4-5 and under-predicted
+# decile 9 by 2.5 points. With the spline x shotType terms in 02_model_utils.R
+# it is now the best calibrated family, and its worst decile is off by 0.9.
 #
 # RF undercalibrates lowest deciles
 #
-# All three models over-predict the top decile by 1.5-2 points (about 0.455
-# predicted vs 0.436 observed). Every family rates the best chances slightly
-# too highly, so this looks like a limit of the seven features rather than of
-# any one model.
+# Tree models over-predict the top decile by 1.6-2 points (about 0.455
+# predicted vs 0.436 observed), and logistic regression by 0.9. Every family
+# rates the best chances slightly too highly, so part of this looks like a
+# limit of the seven features rather than of any one model.
 #
 # Combined with the DeLong results above: xgboost's AUC edge over logistic
-# regression is negligible, but its calibration edge is larger and systematic.
-# If the goal is trustworthy xG values rather than just ranking shots,
-# calibration is the stronger argument for xgboost.
+# regression (0.813 vs 0.810) is statistically significant but small, and
+# logistic regression now calibrates better. If the goal is trustworthy xG
+# values rather than just ranking shots, the interpretable model holds up.
 
 
 

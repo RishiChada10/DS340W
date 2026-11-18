@@ -144,8 +144,19 @@ to_matrix <- function(df) {
 # seed argument; xgboost subsamples rows and columns, so it needs both R's RNG
 # and its own seed parameter fixed.
 
+# Logistic regression keeps the seven features but does not force distance and
+# angle to be linear in the logit. Fitted linearly, it under-predicted decile 9
+# by 2.5 points and over-predicted decile 10 by 1.5 (03_calibration_gap_vs_
+# understat.png). Most of that came from headers and footed shots sharing one
+# distance and angle curve. Natural splines interacted with shotType remove most
+# of it. A post-hoc spline recalibration on out-of-fold predictions added
+# nothing on top, so the fix lives in the model rather than in a second stage.
+LOGREG_FORMULA <- status ~ minute + h_a + situation + lastAction +
+  shotType * (splines::ns(distanceToGoal, df = 4) +
+              splines::ns(angleToGoal, df = 4))
+
 fit_logreg <- function(df) {
-  m <- glm(status ~ ., data = df[, c("status", FEATURES)], family = binomial)
+  m <- glm(LOGREG_FORMULA, data = df[, c("status", FEATURES)], family = binomial)
   list(
     model   = m,
     predict = function(nd) as.numeric(predict(m, prep(nd), type = "response"))
