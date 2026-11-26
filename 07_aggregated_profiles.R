@@ -50,14 +50,19 @@
 # Writes: results/07_*.csv and results/figures/07_*.png
 #
 # Runtime is dominated by the paper's random forest: 500 fully grown trees on
-# ~500k over-sampled rows, fitted 1 + K_FOLDS times. Expect roughly an hour
-# with PAPER_CROSSFIT = TRUE, about a third of that with FALSE. Memory peaks
+# ~500k over-sampled rows, fitted 1 + K_FOLDS times. Expect ~90 min with
+# PAPER_CROSSFIT = TRUE (07.4 ~20 min, 07.6 ~65 min), about a third of that
+# with FALSE. Run it on its own, not alongside 05 or 06. Memory peaks
 # at 7-8 GB while the first forest is built (the trees alone are ~5 GB), so
 # close other programs on a 16 GB machine; 8 GB is not enough. Set
-# FAST_MODE <- TRUE first to check everything runs (~7 minutes, ~1.5 GB).
+# FAST_MODE <- TRUE first, in a scratch copy, to check everything runs
+# (~23 minutes, ~1.5 GB). After one full run, 07.4-07.6 reload from cache/
+# in RStudio in seconds (see 00_console_helpers.R).
 #
 # Requires 01_build_data.R (updated version) to have run.
 # ==============================================================================
+
+# ---- 07.0 Settings and shared code -------------------------------------------
 
 FAST_MODE      <- FALSE
 FAST_MATCHES   <- 3000    # extra random matches kept in FAST_MODE (focus matches always kept)
@@ -92,6 +97,7 @@ source("02_model_utils.R")
 source("paper_setup.R")
 library(tidyr)
 library(ggplot2)
+block_start("07.0", "Settings and shared code")
 
 dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
 t_start <- Sys.time()
@@ -105,8 +111,18 @@ cat("\n==============================================================\n")
 cat("07_aggregated_profiles.R  -  improved aggregated profiles\n")
 cat("==============================================================\n")
 
+# What the 07.4-6 cache depends on: the pool's split files, the shared code and
+# every file of the paper's code that paper_setup.R loaded.
+INPUTS_07    <- c(SPLITS$train, SPLITS$test, if (USE_VALIDATION) SPLITS$validation,
+                  LEVELS_FILE)
+PAPER_SHARED <- c("02_model_utils.R", "paper_setup.R", file.path(PAPER_DIR, PAPER_FILES))
+cat(sprintf("FAST_MODE = %s | USE_VALIDATION = %s | K_FOLDS = %d | PAPER_CROSSFIT = %s\nN_BOOT = %d | N_PERM = %d | MIN_SHOTS = %d\n",
+            FAST_MODE, USE_VALIDATION, K_FOLDS, PAPER_CROSSFIT, N_BOOT, N_PERM, MIN_SHOTS))
+block_end("07.0")
 
-# ---- 1. Data ------------------------------------------------------------------
+
+# ---- 07.1 Data: the pool and the focus groups --------------------------------
+block_start("07.1", "Data: the pool and the focus groups")
 
 # Every shot gets explained, so the analysis runs on a pool rather than on one
 # split: train + test (+ validation if USE_VALIDATION). Nothing is tuned here -
@@ -192,10 +208,12 @@ if (FAST_MODE) {
 cat(sprintf("\nPool: %d shots from %d matches (%s), goal rate %.2f%%\n",
             nrow(pool), n_distinct(pool$match_id),
             paste(unique(pool$split), collapse = " + "), 100 * mean(pool$status)))
-print(as.data.frame(group_map %>% count(kind, group, name = "shots")))
+show_table(group_map %>% count(kind, group, name = "shots"), title = "Focus groups")
+block_end("07.1")
 
 
-# ---- 2. Cross-fitting folds ---------------------------------------------------
+# ---- 07.2 Cross-fitting folds by match ---------------------------------------
+block_start("07.2", "Cross-fitting folds by match")
 
 # Folds are whole matches, drawn once up front (fit_xgb() reseeds R's RNG, so
 # drawing them later would make them depend on how many models were fitted).
@@ -208,9 +226,11 @@ fold_of   <- setNames(sample(rep(seq_len(K_FOLDS), length.out = length(match_ids
 pool$fold <- unname(fold_of[as.character(pool$match_id)])
 
 cat("\nShots per fold:", paste(tabulate(pool$fold, K_FOLDS), collapse = ", "), "\n")
+block_end("07.2")
 
 
-# ---- 3. The two model specifications -------------------------------------------
+# ---- 07.3 The two model specifications ---------------------------------------
+block_start("07.3", "The two model specifications")
 
 # The paper's model3: ROSE over-sampling of the training rows, then forester's
 # make_ranger() - the paper's own code, patched to run (paper_setup.R) - with
@@ -239,19 +259,33 @@ fit_logreg_aligned <- function(df) {
        predict = function(nd) f$predict(align_to_training(nd, obs, verbose = FALSE)))
 }
 
-
-# ---- 4. Models that have seen every shot (how the paper's figures were made) ----
-
-stamp("Fitting the paper's forest on every pool shot (as published) ...")
-paper_in <- fit_paper_forest(pool)
-stamp("  done. Fitting xgboost on every pool shot (for the memorisation check) ...")
-ours_in  <- fit_xgb(pool)
-stamp("  done. Fitting logistic regression on every pool shot ...")
-logreg_in <- fit_logreg_aligned(pool)
-stamp("  done.")
+cat("fit_paper_forest()   = ROSE over-sampling + the paper's make_ranger()\n",
+    "fit_logreg_aligned() = 02's logistic regression with unseen levels collapsed\n", sep = "")
+block_end("07.3")
 
 
-# ---- 5. Profile designs -------------------------------------------------------
+# ---- 07.4 Models that have seen every shot [SLOW ~20 min] --------------------
+block_start("07.4", "Models that have seen every shot", slow = "about 20 min")
+
+# (how the paper's figures were made)
+# One cache unit covers 07.4-07.6: the predictions, not the models (the
+# paper's forest alone is ~5 GB).
+HIT_07 <- cache_try_load("07.4-6", script = "07_aggregated_profiles.R",
+                         inputs = INPUTS_07, shared = PAPER_SHARED)
+if (!HIT_07) {
+  stamp("Fitting the paper's forest on every pool shot (as published) ...")
+  paper_in <- fit_paper_forest(pool)
+  stamp("  done. Fitting xgboost on every pool shot (for the memorisation check) ...")
+  ours_in  <- fit_xgb(pool)
+  stamp("  done. Fitting logistic regression on every pool shot ...")
+  logreg_in <- fit_logreg_aligned(pool)
+  stamp("  done.")
+}
+block_end("07.4", cached = HIT_07)
+
+
+# ---- 07.5 Profile designs ----------------------------------------------------
+block_start("07.5", "Profile designs")
 
 # Every profile point is a modified copy of a real shot. Four kinds:
 #
@@ -284,10 +318,12 @@ if (n_bad > 0) warning(n_bad, " observed shots fail the feasibility check.")
 ingredients_grid <- function(v, data, n = 101) {
   unique(quantile(data[[v]], probs = seq(0, 1, length.out = n), names = FALSE))
 }
-PAPER_GRID <- list(
-  distanceToGoal = ingredients_grid("distanceToGoal", paper_in$model$data),
-  angleToGoal    = ingredients_grid("angleToGoal",    paper_in$model$data)
-)
+if (!HIT_07) {
+  PAPER_GRID <- list(
+    distanceToGoal = ingredients_grid("distanceToGoal", paper_in$model$data),
+    angleToGoal    = ingredients_grid("angleToGoal",    paper_in$model$data)
+  )
+}
 
 expand_on <- function(base, x) {
   out   <- base[rep(seq_len(nrow(base)), each = length(x)), , drop = FALSE]
@@ -329,100 +365,122 @@ make_design <- function(shots) {
 
 focus_shots <- pool %>% filter(row_id %in% group_map$row_id)
 design <- make_design(focus_shots)
-cp <- design[, c("row_id", "fold", "profile", "x", "feasible")]
+# cp comes back from the cache with its prediction columns; rebuilding it
+# here would wipe them.
+if (!HIT_07) {
+  cp <- design[, c("row_id", "fold", "profile", "x", "feasible")]
+}
 
 cat(sprintf("\nProfile design: %d focus shots x %d grid points = %d rows\n",
             nrow(focus_shots), nrow(design) / nrow(focus_shots), nrow(design)))
 
+# Why holding the angle fixed fails: the geometry of one example.
+geo_player <- if ("Lionel Messi" %in% PLAYER_GROUPS) "Lionel Messi" else PLAYER_GROUPS[1]
+cat(sprintf("From 30 m the goal opens at most %.1f degrees; %s's %s shots average %.1f degrees.\n",
+            max_angle_at(30), geo_player, season_label,
+            mean(focus_shots$angleToGoal[focus_shots$row_id %in%
+                   group_map$row_id[group_map$group == geo_player]])))
+block_end("07.5")
 
-# ---- 6. Fit, cross-fit, predict -----------------------------------------------
+
+# ---- 07.6 Fit, cross-fit, predict [SLOW ~65 min] -----------------------------
+block_start("07.6", "Fit, cross-fit, predict", slow = "about 65 min")
 
 # Two kinds of prediction per model: one per pool shot (for expected goals)
 # and one per profile point (for the curves). In-sample models predict
 # everything; each fold's model predicts only its held-out matches.
 
-P <- tibble(row_id = pool$row_id, status = pool$status)
-P$paper_insample <- paper_in$predict(pool)
-P$ours_insample  <- ours_in$predict(pool)
-cp$paper_insample <- paper_in$predict(design)
-cp$ours_insample  <- ours_in$predict(design)
-P$logreg_insample  <- logreg_in$predict(pool)
-cp$logreg_insample <- logreg_in$predict(design)
-rm(logreg_in)
+if (!HIT_07) {
+  P <- tibble(row_id = pool$row_id, status = pool$status)
+  P$paper_insample <- paper_in$predict(pool)
+  P$ours_insample  <- ours_in$predict(pool)
+  cp$paper_insample <- paper_in$predict(design)
+  cp$ours_insample  <- ours_in$predict(design)
+  P$logreg_insample  <- logreg_in$predict(pool)
+  cp$logreg_insample <- logreg_in$predict(design)
+  rm(logreg_in)
 
-# Check that the partial profiles here are the paper's: rerun Figure 3's own
-# calls (ingredients::ceteris_paribus + aggregate_profiles) on the home side of
-# the focus match and compare with the averages computed from the design.
-ing_gap <- tryCatch({
-  chk_ids <- group_map$row_id[group_map$group == HOME_TEAM]
-  obs <- as.data.frame(focus_shots[focus_shots$row_id %in% chk_ids, FEATURES])
-  cpi <- ingredients::ceteris_paribus(paper_in$model, obs,
-                                      variables = "distanceToGoal")
-  api <- ingredients::aggregate_profiles(cpi, variables = "distanceToGoal",
-                                         type = "partial")
-  mine <- cp %>%
-    filter(profile == "partial_distance", row_id %in% chk_ids) %>%
-    group_by(x) %>%
-    summarise(ap = mean(paper_insample), .groups = "drop")
-  max(abs(api$`_yhat_` - mine$ap[match(round(api$`_x_`, 8), round(mine$x, 8))]))
-}, error = function(e) {
-  cat("  (ingredients check skipped:", conditionMessage(e), ")\n")
-  NA_real_
-})
+  # Check that the partial profiles here are the paper's: rerun Figure 3's own
+  # calls (ingredients::ceteris_paribus + aggregate_profiles) on the home side of
+  # the focus match and compare with the averages computed from the design.
+  ing_gap <- tryCatch({
+    chk_ids <- group_map$row_id[group_map$group == HOME_TEAM]
+    obs <- as.data.frame(focus_shots[focus_shots$row_id %in% chk_ids, FEATURES])
+    cpi <- ingredients::ceteris_paribus(paper_in$model, obs,
+                                        variables = "distanceToGoal")
+    api <- ingredients::aggregate_profiles(cpi, variables = "distanceToGoal",
+                                           type = "partial")
+    mine <- cp %>%
+      filter(profile == "partial_distance", row_id %in% chk_ids) %>%
+      group_by(x) %>%
+      summarise(ap = mean(paper_insample), .groups = "drop")
+    max(abs(api$`_yhat_` - mine$ap[match(round(api$`_x_`, 8), round(mine$x, 8))]))
+  }, error = function(e) {
+    cat("  (ingredients check skipped:", conditionMessage(e), ")\n")
+    NA_real_
+  })
+}
 if (!is.na(ing_gap)) {
   cat(sprintf("\nCheck: partial profiles here vs ingredients::aggregate_profiles on %s's shots: max difference %.2g\n",
               HOME_TEAM, ing_gap))
   if (ing_gap > 1e-6) warning("Partial profiles do not match ingredients. Investigate before using them.")
 }
 
-rm(paper_in)
-invisible(gc())
-
-P$ours_crossfit <- NA_real_
-cp$ours_crossfit <- NA_real_
-P$logreg_crossfit  <- NA_real_
-cp$logreg_crossfit <- NA_real_
-if (PAPER_CROSSFIT) {
-  P$paper_crossfit    <- NA_real_
-  P$paper_crossfit_pc <- NA_real_
-  cp$paper_crossfit   <- NA_real_
-  cp$paper_crossfit_pc <- NA_real_
-}
-
-for (k in seq_len(K_FOLDS)) {
-  tr_k  <- pool[pool$fold != k, ]
-  te_i  <- which(pool$fold == k)
-  cp_i  <- which(design$fold == k)
-
-  stamp(sprintf("Fold %d/%d: xgboost ...", k, K_FOLDS))
-  f <- fit_xgb(tr_k)
-  P$ours_crossfit[te_i]  <- f$predict(pool[te_i, ])
-  if (length(cp_i)) cp$ours_crossfit[cp_i] <- f$predict(design[cp_i, ])
-  rm(f)
-
-  stamp(sprintf("Fold %d/%d: logistic regression ...", k, K_FOLDS))
-  f <- fit_logreg_aligned(tr_k)
-  P$logreg_crossfit[te_i] <- f$predict(pool[te_i, ])
-  if (length(cp_i)) cp$logreg_crossfit[cp_i] <- f$predict(design[cp_i, ])
-  rm(f)
-
-  if (PAPER_CROSSFIT) {
-    stamp(sprintf("Fold %d/%d: the paper's forest ...", k, K_FOLDS))
-    f <- fit_paper_forest(tr_k)
-    p_te <- f$predict(pool[te_i, ])
-    P$paper_crossfit[te_i]    <- p_te
-    P$paper_crossfit_pc[te_i] <- prior_correct(p_te, f$rate_trained, f$rate_true)
-    if (length(cp_i)) {
-      p_cp <- f$predict(design[cp_i, ])
-      cp$paper_crossfit[cp_i]    <- p_cp
-      cp$paper_crossfit_pc[cp_i] <- prior_correct(p_cp, f$rate_trained, f$rate_true)
-    }
-    rm(f, p_te)
-  }
-  rm(tr_k)
+if (!HIT_07) {
+  rm(paper_in)
   invisible(gc())
+
+  P$ours_crossfit <- NA_real_
+  cp$ours_crossfit <- NA_real_
+  P$logreg_crossfit  <- NA_real_
+  cp$logreg_crossfit <- NA_real_
+  if (PAPER_CROSSFIT) {
+    P$paper_crossfit    <- NA_real_
+    P$paper_crossfit_pc <- NA_real_
+    cp$paper_crossfit   <- NA_real_
+    cp$paper_crossfit_pc <- NA_real_
+  }
+
+  tick <- progress("07.6", K_FOLDS)
+  for (k in seq_len(K_FOLDS)) {
+    tr_k  <- pool[pool$fold != k, ]
+    te_i  <- which(pool$fold == k)
+    cp_i  <- which(design$fold == k)
+
+    stamp(sprintf("Fold %d/%d: xgboost ...", k, K_FOLDS))
+    f <- fit_xgb(tr_k)
+    P$ours_crossfit[te_i]  <- f$predict(pool[te_i, ])
+    if (length(cp_i)) cp$ours_crossfit[cp_i] <- f$predict(design[cp_i, ])
+    rm(f)
+
+    stamp(sprintf("Fold %d/%d: logistic regression ...", k, K_FOLDS))
+    f <- fit_logreg_aligned(tr_k)
+    P$logreg_crossfit[te_i] <- f$predict(pool[te_i, ])
+    if (length(cp_i)) cp$logreg_crossfit[cp_i] <- f$predict(design[cp_i, ])
+    rm(f)
+
+    if (PAPER_CROSSFIT) {
+      stamp(sprintf("Fold %d/%d: the paper's forest ...", k, K_FOLDS))
+      f <- fit_paper_forest(tr_k)
+      p_te <- f$predict(pool[te_i, ])
+      P$paper_crossfit[te_i]    <- p_te
+      P$paper_crossfit_pc[te_i] <- prior_correct(p_te, f$rate_trained, f$rate_true)
+      if (length(cp_i)) {
+        p_cp <- f$predict(design[cp_i, ])
+        cp$paper_crossfit[cp_i]    <- p_cp
+        cp$paper_crossfit_pc[cp_i] <- prior_correct(p_cp, f$rate_trained, f$rate_true)
+      }
+      rm(f, p_te)
+    }
+    rm(tr_k)
+    invisible(gc())
+    tick(paste("fold", k, "of", K_FOLDS))
+  }
+  stamp("All models fitted.")
+  cache_save("07.4-6", c("P", "cp", "PAPER_GRID", "ing_gap"),
+             script = "07_aggregated_profiles.R", inputs = INPUTS_07,
+             shared = PAPER_SHARED, since = "07.4")
 }
-stamp("All models fitted.")
 
 if (has_understat) P$understat <- pool$xg_understat
 
@@ -439,9 +497,13 @@ MODEL_LABELS <- c(
   logreg_crossfit   = "Improved: cross-fitted logistic regression",
   understat         = "Understat xG (reference, in-sample)"
 )
+cat(sprintf("Predictions ready: %d pool shots x %d models, %d profile points\n",
+            nrow(P), length(MODEL_COLS), nrow(cp)))
+block_end("07.6", cached = HIT_07)
 
 
-# ---- 7. Shot-level sanity check -----------------------------------------------
+# ---- 07.7 Shot-level sanity check --------------------------------------------
+block_start("07.7", "Shot-level sanity check")
 
 # Cross-fitted xgboost should land where 03 put xgboost on test.csv (log loss
 # ~0.268), cross-fitted logistic regression near 03's ~0.270, and the
@@ -454,12 +516,14 @@ pool_metrics <- bind_rows(lapply(MODEL_COLS, function(m) {
 })) %>%
   select(model, n, auc, brier, log_loss, ece, mean_pred, actual_rate, calib_gap)
 
-cat("\n--- Every pool shot, by model ---\n")
-print(as.data.frame(pool_metrics), digits = 4)
-write_csv(pool_metrics, "results/07_pool_metrics.csv")
+show_table(pool_metrics, title = "Every pool shot, by model",
+           cols = c("model", "n", "auc", "log_loss", "ece", "mean_pred"))
+save_table(pool_metrics, "results/07_pool_metrics.csv")
+block_end("07.7")
 
 
-# ---- 8. Expected goals with intervals -----------------------------------------
+# ---- 07.8 Expected goals with 95% ranges -------------------------------------
+block_start("07.8", "Expected goals with 95% ranges")
 
 # Under a model, a player's goal count is a sum of independent Bernoulli shots:
 # a Poisson-binomial. Its exact distribution gives a 95% interval for goals and
@@ -531,9 +595,10 @@ season_calibration <- player_seasons %>%
 cat("\n--- Player-season goal totals vs expected goals ---\n")
 cat("    coverage_95 = share of player-seasons whose goals fall inside the\n")
 cat("    model's own 95% interval; ~0.9 or above is what a calibrated model gives\n")
-print(as.data.frame(season_calibration), digits = 3)
-write_csv(player_seasons, "results/07_player_season_xg.csv")
-write_csv(season_calibration, "results/07_player_season_calibration.csv")
+show_table(season_calibration, digits = 3,
+           cols = c("model", "xg_per_goal", "coverage_95", "rmse", "mean_bias"))
+save_table(player_seasons, "results/07_player_season_xg.csv")
+save_table(season_calibration, "results/07_player_season_calibration.csv")
 
 # 8b. The focus players: all shots, and without penalties (a penalty's spot is
 #     fixed by the rules, so it says nothing about chance creation).
@@ -553,16 +618,25 @@ assessment <- score_groups(focus_idx, scored, MODEL_COLS) %>%
                              goals < lo ~ "scored FEWER than the model allows",
                              TRUE       ~ "within the model's 95% range"))
 
-cat(sprintf("\n--- Assessment of the focus players, %s ---\n", season_label))
-print(as.data.frame(assessment %>%
-                      filter(model %in% c("paper_insample", "ours_crossfit",
-                                          "logreg_crossfit", "understat")) %>%
-                      select(player, shots_used, model, shots, goals, xg, lo, hi, verdict)),
-      digits = 3, right = FALSE)
-write_csv(assessment, "results/07_player_assessment.csv")
+# Console only: the long verdicts shortened. The CSV keeps the full text.
+short_verdict <- function(v) {
+  ifelse(grepl("MORE", v), "above par", ifelse(grepl("FEWER", v), "below par",
+         ifelse(is.na(v), NA_character_, "in line")))
+}
+show_table(assessment %>%
+             filter(shots_used == "all shots",
+                    model %in% c("paper_insample", "ours_crossfit",
+                                 "logreg_crossfit", "understat")) %>%
+             mutate(verdict = short_verdict(verdict)),
+           title = sprintf("Assessment of the focus players, %s (all shots)", season_label),
+           cols = c("player", "model", "goals", "xg", "lo", "hi", "verdict"), digits = 3,
+           note = "  (non-penalty rows and the full verdict text are in the CSV)")
+save_table(assessment, "results/07_player_assessment.csv")
+block_end("07.8")
 
 
-# ---- 9. Expected vs actual, by distance band ----------------------------------
+# ---- 07.9 Expected vs actual by distance band --------------------------------
+block_start("07.9", "Expected vs actual by distance band")
 
 # The most direct test of "assessing a player": for the shots he actually took
 # from each distance, how often did he score, and how often did each model say
@@ -597,10 +671,20 @@ by_band <- scored %>%
          actual_lo = wilson(goals, shots)$lo,
          actual_hi = wilson(goals, shots)$hi)
 
-write_csv(by_band, "results/07_expected_vs_actual_by_band.csv")
+band_view <- by_band %>%
+  select(group, band, shots, goals, actual,
+         any_of(c(paper = "paper_insample", xgb = "ours_crossfit",
+                  logreg = "logreg_crossfit", understat = "understat"))) %>%
+  mutate(across(c(actual, any_of(c("paper", "xgb", "logreg", "understat"))),
+                ~ round(.x, 3)))
+show_table(band_view, title = "Goals per shot by distance band: actual vs each model",
+           note = "  (paper = as published, xgb / logreg = cross-fitted; intervals in the CSV)")
+save_table(by_band, "results/07_expected_vs_actual_by_band.csv")
+block_end("07.9")
 
 
-# ---- 10. Aggregated profiles, with bands --------------------------------------
+# ---- 07.10 Aggregated profiles with bootstrap bands --------------------------
+block_start("07.10", "Aggregated profiles with bootstrap bands")
 
 # For each group, model and profile kind: the per-shot profiles as a matrix
 # (shots x grid points), averaged per grid point. The band resamples whole
@@ -636,6 +720,7 @@ group_info <- group_map %>%
 set.seed(SEED)
 stamp("Aggregating profiles and bootstrapping bands ...")
 profiles <- list()
+tick <- progress("07.10", nrow(group_info))
 for (gi in seq_len(nrow(group_info))) {
   ids <- group_info$ids[[gi]]
   cl  <- if (group_info$kind[gi] == "match") ids else group_info$clusters[[gi]]
@@ -660,12 +745,38 @@ for (gi in seq_len(nrow(group_info))) {
       shown = !PROFILES[[prof]] | support >= min_support
     )
   }
+  tick(group_info$group[gi])
 }
 profiles <- bind_rows(profiles)
-write_csv(profiles, "results/07_profiles.csv")
+save_table(profiles, "results/07_profiles.csv")
+
+# Pure helpers, also used by the figures in 07.14.
+ap_at <- function(g, m, prof, at) {
+  d <- profiles %>% filter(group == g, model == m, profile == prof, shown, !is.na(ap))
+  if (nrow(d) < 2) return(NA_real_)
+  approx(d$x, d$ap, xout = at, rule = 2)$y
+}
+pct <- function(x) sprintf("%.0f%%", 100 * x)
+
+# Console view: each player's aggregated distance profile at four distances.
+# paper_insample uses the paper's partial profile, the other two the
+# geometry-consistent one.
+ap_view <- bind_rows(lapply(PLAYER_GROUPS, function(g) {
+  bind_rows(lapply(list(c("paper_insample", "partial_distance"),
+                        c("ours_crossfit", "gc_distance"),
+                        c("logreg_crossfit", "gc_distance")), function(mp) {
+    v <- vapply(c(10, 20, 30, 35), function(a) ap_at(g, mp[1], mp[2], a), numeric(1))
+    tibble(player = g, model = mp[1], profile = mp[2],
+           at_10m = v[1], at_20m = v[2], at_30m = v[3], at_35m = v[4])
+  }))
+}))
+show_table(ap_view, title = "Aggregated distance profiles: average predicted xG at 10/20/30/35 m",
+           digits = 3)
+block_end("07.10")
 
 
-# ---- 11. Do two profiles really differ? ---------------------------------------
+# ---- 07.11 Do two profiles really differ? ------------------------------------
+block_start("07.11", "Do two profiles really differ?")
 
 # Permutation test. Statistic: mean absolute gap between the two aggregated
 # profiles over the grid. Shuffling group labels across the pooled shots shows
@@ -700,12 +811,14 @@ diff_tests <- bind_rows(lapply(pairs, function(pr) {
             perm_test("ours_crossfit",   "gc_distance",      pr[1], pr[2]),
             perm_test("logreg_crossfit", "gc_distance",      pr[1], pr[2]))
 }))
-cat("\n--- Do the profiles of two groups differ? (permutation tests) ---\n")
-print(as.data.frame(diff_tests), digits = 3)
-write_csv(diff_tests, "results/07_profile_difference_tests.csv")
+show_table(diff_tests, title = "Do the profiles of two groups differ? (permutation tests)",
+           cols = c("group_1", "group_2", "model", "mean_abs_gap", "p_value"), digits = 3)
+save_table(diff_tests, "results/07_profile_difference_tests.csv")
+block_end("07.11")
 
 
-# ---- 12. How many profile points are impossible shots? -----------------------
+# ---- 07.12 Impossible profile points -----------------------------------------
+block_start("07.12", "Impossible profile points")
 
 feasibility <- bind_rows(lapply(split(group_map$row_id, group_map$group), function(ids) {
   cp[cp$row_id %in% ids, ] %>%
@@ -717,18 +830,20 @@ feasibility <- bind_rows(lapply(split(group_map$row_id, group_map$group), functi
                           "predicted and averaged in, as published"))
 
 cat("\n--- Share of the paper's profile points that are not a spot on the pitch ---\n")
-print(as.data.frame(feasibility %>%
-                      filter(!PROFILES[profile]) %>%
-                      select(group, profile, impossible) %>%
-                      pivot_wider(names_from = profile, values_from = impossible)),
-      digits = 3)
+show_table(feasibility %>%
+             filter(!PROFILES[profile]) %>%
+             select(group, profile, impossible) %>%
+             pivot_wider(names_from = profile, values_from = impossible),
+           digits = 3)
 cat(sprintf(paste0("The improved profiles never use such points: the distance profile drops the %.1f%% of\n",
                    "slides that would leave the pitch sideways, the angle profile keeps only reachable angles.\n"),
             100 * mean(cp$feasible[cp$profile == "gc_distance"] == FALSE)))
-write_csv(feasibility, "results/07_profile_feasibility.csv")
+save_table(feasibility, "results/07_profile_feasibility.csv")
+block_end("07.12")
 
 
-# ---- 13. Memorisation ---------------------------------------------------------
+# ---- 07.13 Memorisation ------------------------------------------------------
+block_start("07.13", "Memorisation")
 
 # A model that has memorised its training shots gives goals it has seen a
 # higher probability, and misses it has seen a lower one, than it would give
@@ -755,12 +870,15 @@ memorisation <- bind_rows(lapply(names(mem_pairs), function(nm) {
                         mean(d[focus_i & P$status == 0]))
 }))
 
-cat("\n--- Memorisation: in-sample minus cross-fitted prediction ---\n")
-print(as.data.frame(memorisation), digits = 3)
-write_csv(memorisation, "results/07_memorisation.csv")
+show_table(memorisation, title = "Memorisation: in-sample minus cross-fitted prediction",
+           cols = c("model", "memorisation_index", "auc_insample", "auc_crossfit"), digits = 3,
+           note = "  (the two shifts and the focus-player index are in the CSV)")
+save_table(memorisation, "results/07_memorisation.csv")
+block_end("07.13")
 
 
-# ---- 14. Figures --------------------------------------------------------------
+# ---- 07.14 Figure setup ------------------------------------------------------
+block_start("07.14", "Figure setup")
 
 INK   <- "#0b0b0b"
 INK_2 <- "#52514e"
@@ -792,18 +910,13 @@ theme_07 <- function() {
           legend.text      = element_text(colour = INK_2))
 }
 
+# Draws the figure in the Plots pane and saves it, same size and dpi as before.
 save_fig <- function(plot, file, width = 11, height = 6) {
-  print(plot)
-  ggsave(file.path("results/figures", file), plot, width = width,
-         height = height, dpi = 150, bg = "white")
+  show_plot(plot, file.path("results/figures", file), width = width,
+            height = height, dpi = 150)
 }
 
-ap_at <- function(g, m, prof, at) {
-  d <- profiles %>% filter(group == g, model == m, profile == prof, shown, !is.na(ap))
-  if (nrow(d) < 2) return(NA_real_)
-  approx(d$x, d$ap, xout = at, rule = 2)$y
-}
-pct <- function(x) sprintf("%.0f%%", 100 * x)
+# ap_at() and pct() are defined in 07.10.
 
 PANEL_PAPER <- "Paper: over-sampled random forest, partial profile,\nexplaining shots it was trained on"
 PANEL_OURS  <- "Improved: cross-fitted xgboost, geometry-consistent profile,\n95% match-bootstrap band"
@@ -827,10 +940,15 @@ profile_panels <- function(groups, prof_paper, prof_ours) {
 
 dist_995 <- quantile(pool$distanceToGoal, 0.995, names = FALSE)
 y_top <- function(d) max(c(d$ap, d$hi), na.rm = TRUE) * 1.05
+ref_player <- if ("Lionel Messi" %in% PLAYER_GROUPS) "Lionel Messi" else PLAYER_GROUPS[1]
+cat("Figure setup ready: 8 figures follow (07.14a-07.14h); reference player", ref_player, "\n")
+block_end("07.14")
 
+
+# ---- 07.14a Figure: distance profiles, three players -------------------------
+block_start("07.14a", "Figure: distance profiles, three players")
 # 14a. Distance profiles of the three players (the paper's Figure 4, left).
 fd <- profile_panels(PLAYER_GROUPS, "partial_distance", "gc_distance")
-ref_player <- if ("Lionel Messi" %in% PLAYER_GROUPS) "Lionel Messi" else PLAYER_GROUPS[1]
 fig_dist <- ggplot(fd, aes(x, ap, colour = group, fill = group)) +
   geom_rect(data = data.frame(panel = factor(PANEL_PAPER, levels = levels(fd$panel))),
             aes(xmin = dist_995, xmax = Inf, ymin = -Inf, ymax = Inf),
@@ -861,7 +979,11 @@ fig_dist <- ggplot(fd, aes(x, ap, colour = group, fill = group)) +
        caption = "Left: ingredients::aggregate_profiles(type = \"partial\") on the paper's model3, as in Figure 4. Middle and right: each shot slides along its own line to goal; angle recomputed.") +
   theme_07()
 save_fig(fig_dist, "07_profiles_distance_players.png", width = 16, height = 6.2)
+block_end("07.14a")
 
+
+# ---- 07.14b Figure: angle profiles, three players ----------------------------
+block_start("07.14b", "Figure: angle profiles, three players")
 # 14b. Angle profiles (the paper's Figure 4, right).
 # Both panels turn up again below ~5 degrees, as the paper's own Figure 4 does.
 # That comes from the data, not the method: Understat logs ~200 shots from
@@ -887,7 +1009,11 @@ fig_angle <- ggplot(fa, aes(x, ap, colour = group, fill = group)) +
        x = "Angle to goal (degrees)", y = "Average predicted chance of a goal") +
   theme_07()
 save_fig(fig_angle, "07_profiles_angle_players.png", width = 16, height = 6.2)
+block_end("07.14b")
 
+
+# ---- 07.14c Figure: expected vs actual by distance ---------------------------
+block_start("07.14c", "Figure: expected vs actual by distance")
 # 14c. Expected vs actual by distance band - the headline for assessing players.
 band_series <- c(paper_insample  = "Paper's model (as published)",
                  actual          = "Actual, with 95% interval",
@@ -959,7 +1085,11 @@ fig_band <- ggplot(bb, aes(xpos, rate, colour = series, shape = series)) +
   theme_07() +
   theme(axis.text.x = element_text(size = 8.5))
 save_fig(fig_band, "07_expected_vs_actual_by_distance.png", width = 13, height = 5.8)
+block_end("07.14c")
 
+
+# ---- 07.14d Figure: season verdicts ------------------------------------------
+block_start("07.14d", "Figure: season verdicts")
 # 14d. The season verdicts: each model's 95% range for a player's goals.
 assess_models <- intersect(c("paper_insample", "ours_crossfit", "logreg_crossfit",
                              "understat"), MODEL_COLS)
@@ -1016,7 +1146,11 @@ fig_assess <- ggplot(av, aes(y = model)) +
   theme_07() +
   theme(panel.grid.major.y = element_blank())
 save_fig(fig_assess, "07_player_assessment.png", width = 14, height = 6.4)
+block_end("07.14d")
 
+
+# ---- 07.14e Figure: every player-season --------------------------------------
+block_start("07.14e", "Figure: every player-season")
 # 14e. Every player-season: expected vs actual goals.
 cal_models <- intersect(c("paper_insample", "paper_crossfit_pc", "ours_crossfit",
                           "logreg_crossfit", "understat"), MODEL_COLS)
@@ -1054,7 +1188,11 @@ fig_cal <- ggplot(pp, aes(xg, goals)) +
        x = "Expected goals (sum of the model's xG)", y = "Goals scored") +
   theme_07()
 save_fig(fig_cal, "07_player_season_calibration.png", width = 15, height = 10.5)
+block_end("07.14e")
 
+
+# ---- 07.14f Figure: impossible profile points --------------------------------
+block_start("07.14f", "Figure: impossible profile points")
 # 14f. Feasibility: where the profile points sit in (distance, angle) space.
 ref_ids <- group_map$row_id[group_map$group == ref_player]
 d_seq <- seq(0.3, 85, by = 0.1)
@@ -1098,7 +1236,11 @@ fig_feas <- ggplot() +
        x = "Distance to goal (m)", y = "Angle to goal (degrees)") +
   theme_07()
 save_fig(fig_feas, "07_profile_feasibility.png", width = 12, height = 6.2)
+block_end("07.14f")
 
+
+# ---- 07.14g Figure: memorisation ---------------------------------------------
+block_start("07.14g", "Figure: memorisation")
 # 14g. Memorisation: the same shots, seen vs unseen.
 if (length(mem_pairs) >= 2) {
   focus_player_ids <- group_map$row_id[group_map$kind == "player"]
@@ -1140,7 +1282,11 @@ if (length(mem_pairs) >= 2) {
     theme_07()
   save_fig(fig_mem, "07_memorisation.png", width = 15, height = 6.4)
 }
+block_end("07.14g")
 
+
+# ---- 07.14h Figure: Schalke v Bayern -----------------------------------------
+block_start("07.14h", "Figure: Schalke v Bayern")
 # 14h. The match: Schalke 04 v Bayern Munich (the paper's Figure 3).
 fm <- profile_panels(TEAM_GROUPS, "partial_distance", "gc_distance")
 p_paper <- diff_tests %>% filter(group_1 == TEAM_GROUPS[1], model == "paper_insample")
@@ -1165,24 +1311,25 @@ fig_match <- ggplot(fm, aes(x, ap, colour = group, fill = group)) +
        x = "Distance to goal (m)", y = "Average predicted chance of a goal") +
   theme_07()
 save_fig(fig_match, "07_match_profiles.png", width = 16, height = 6.2)
+block_end("07.14h")
 
 
-# ---- 15. Summary --------------------------------------------------------------
+# ---- 07.15 Summary -----------------------------------------------------------
+block_start("07.15", "Summary")
 
 cat("\n------------------------------------------------------------\n")
 cat("How well each model assesses players\n")
 cat("------------------------------------------------------------\n")
-print(as.data.frame(season_calibration %>%
-                      select(model, xg_per_goal, mean_bias, rmse, coverage_95)),
-      digits = 3, row.names = FALSE)
+show_table(season_calibration, cols = c("model", "xg_per_goal", "mean_bias", "rmse", "coverage_95"),
+           digits = 3)
 cat("\nFocus players (all shots), goals vs expected goals:\n")
-print(as.data.frame(assessment %>%
-                      filter(shots_used == "all shots",
-                             model %in% c("paper_insample", "ours_crossfit",
-                                          "logreg_crossfit", "understat")) %>%
-                      transmute(player, model, goals, xg = round(xg, 1),
-                                range_95 = sprintf("%g-%g", lo, hi), verdict)),
-      row.names = FALSE, right = FALSE)
+show_table(assessment %>%
+             filter(shots_used == "all shots",
+                    model %in% c("paper_insample", "ours_crossfit",
+                                 "logreg_crossfit", "understat")) %>%
+             transmute(player, model, goals, xg = round(xg, 1),
+                       range_95 = sprintf("%g-%g", lo, hi),
+                       verdict = short_verdict(verdict)))
 
 if (FAST_MODE) {
   cat("\nFAST_MODE was on: models trained on a subsample. Set FAST_MODE <- FALSE",
@@ -1204,3 +1351,4 @@ cat("results/07_profile_difference_tests.csv     permutation tests\n")
 cat("results/07_profile_feasibility.csv          impossible profile points\n")
 cat("results/07_memorisation.csv                 in-sample vs cross-fitted\n")
 cat("results/figures/07_*.png                    eight figures\n")
+block_end("07.15")

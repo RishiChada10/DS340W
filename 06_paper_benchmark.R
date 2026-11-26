@@ -27,6 +27,8 @@
 # Expect roughly an hour and several GB of RAM. FAST_MODE <- TRUE first.
 # ==============================================================================
 
+# ---- 06.0 Settings and shared code -------------------------------------------
+
 FAST_MODE <- FALSE
 FAST_N    <- 40000      # stratified training subsample in FAST_MODE (test stays whole)
 SAMPLINGS <- c("original", "under", "over")
@@ -38,11 +40,22 @@ WRITE_PREDICTIONS <- TRUE              # per-shot test predictions, for later pl
 
 source("02_model_utils.R")
 source("paper_setup.R")
+block_start("06.0", "Settings and shared code")
 dir.create("results", showWarnings = FALSE)
 t_start <- Sys.time()
 
+# What the 06 caches depend on: the split files, the shared code and every
+# file of the paper's code that paper_setup.R loaded.
+INPUTS_06    <- c(SPLITS$train, SPLITS$test, SPLITS$oot, LEVELS_FILE)
+PAPER_SHARED <- c("02_model_utils.R", "paper_setup.R", file.path(PAPER_DIR, PAPER_FILES))
+cat(sprintf("FAST_MODE = %s | SCORE_OOT = %s | N_BOOT = %d | DROP_SEASONS_FROM = %d\nREFERENCE = %s\n",
+            FAST_MODE, SCORE_OOT, N_BOOT, DROP_SEASONS_FROM, REFERENCE))
+cat("validation_UNSEEN.csv stays closed\n")
+block_end("06.0")
 
-# ---- 1. Data ------------------------------------------------------------------
+
+# ---- 06.1 Data ---------------------------------------------------------------
+block_start("06.1", "Data")
 
 train_m <- read_split("train")
 test_m  <- read_split("test")
@@ -84,69 +97,87 @@ add_model <- function(name, family, algorithm, sampling, prior_corrected,
   meta[[name]] <<- tibble(model = name, family = family, algorithm = algorithm,
                           sampling = sampling, prior_corrected = prior_corrected)
 }
+block_end("06.1")
 
 
-# ---- 2. The paper's models ----------------------------------------------------
+# ---- 06.2 The paper's 12 models on train.csv [SLOW ~75 min] ------------------
+block_start("06.2", "The paper's 12 models on train.csv", slow = "about 75 min")
 
-insample_rows <- list()
+# One cache unit covers 06.2 and 06.3: every model's predictions.
+HIT_06 <- cache_try_load("06.2-3", script = "06_paper_benchmark.R",
+                         inputs = INPUTS_06, shared = PAPER_SHARED)
+if (!HIT_06) {
+  insample_rows <- list()
 
-for (s in SAMPLINGS) {
-  cat(sprintf("\n================ paper models, sampling: %s ================\n", s))
+  tick <- progress("06.2", length(SAMPLINGS))
+  for (s in SAMPLINGS) {
+    cat(sprintf("\n================ paper models, sampling: %s ================\n", s))
 
-  d <- paper_resample(tr, s)   # train rows only
-  assert_no_forester_prompt(d)
-  rate_trained <- mean(d$status)
-  cat(sprintf("training rows after %s-sampling: %d, goal rate %.3f\n",
-              s, nrow(d), rate_trained))
+    d <- paper_resample(tr, s)   # train rows only
+    assert_no_forester_prompt(d)
+    rate_trained <- mean(d$status)
+    cat(sprintf("training rows after %s-sampling: %d, goal rate %.3f\n",
+                s, nrow(d), rate_trained))
 
-  # data_test = te stops forester from splitting again: it trains on all of d
-  # and its printed comparison table is on our test set.
-  set.seed(PAPER_SEED)
-  fm <- PAPER$forester(data = d, target = "status", type = "classification",
-                       data_test = te)
+    # data_test = te stops forester from splitting again: it trains on all of d
+    # and its printed comparison table is on our test set.
+    set.seed(PAPER_SEED)
+    fm <- PAPER$forester(data = d, target = "status", type = "classification",
+                         data_test = te)
 
-  for (slot in names(PAPER_SLOTS)) {
-    e <- fm[[slot]]
-    algo <- PAPER_SLOTS[[slot]]
-    if (is.null(e)) next
-    name <- paste("paper", algo, s, sep = "_")
+    for (slot in names(PAPER_SLOTS)) {
+      e <- fm[[slot]]
+      algo <- PAPER_SLOTS[[slot]]
+      if (is.null(e)) next
+      name <- paste("paper", algo, s, sep = "_")
 
-    p_te <- paper_predict(e, te)
-    p_oo <- if (SCORE_OOT) paper_predict(e, oo) else NULL
-    add_model(name, "paper", algo, s, FALSE, p_te, p_oo)
+      p_te <- paper_predict(e, te)
+      p_oo <- if (SCORE_OOT) paper_predict(e, oo) else NULL
+      add_model(name, "paper", algo, s, FALSE, p_te, p_oo)
 
-    if (s != "original") {
-      rate_true <- mean(tr$status)
-      add_model(paste0(name, "_priorcorrected"), "paper", algo, s, TRUE,
-                prior_correct(p_te, rate_trained, rate_true),
-                if (SCORE_OOT) prior_correct(p_oo, rate_trained, rate_true))
+      if (s != "original") {
+        rate_true <- mean(tr$status)
+        add_model(paste0(name, "_priorcorrected"), "paper", algo, s, TRUE,
+                  prior_correct(p_te, rate_trained, rate_true),
+                  if (SCORE_OOT) prior_correct(p_oo, rate_trained, rate_true))
+      }
+
+      # The paper's metric code, two ways, on this exact model object.
+      insample_rows[[name]] <- bind_rows(
+        tibble(model = name, scored_on = "own_training_rows (how Table III was computed)") %>%
+          bind_cols(paper_measures_as_published(e)),
+        tibble(model = name, scored_on = "test.csv (held out)") %>%
+          bind_cols(paper_measures(e, p_te, te$status))
+      )
     }
 
-    # The paper's metric code, two ways, on this exact model object.
-    insample_rows[[name]] <- bind_rows(
-      tibble(model = name, scored_on = "own_training_rows (how Table III was computed)") %>%
-        bind_cols(paper_measures_as_published(e)),
-      tibble(model = name, scored_on = "test.csv (held out)") %>%
-        bind_cols(paper_measures(e, p_te, te$status))
-    )
+    rm(fm, d, e)
+    invisible(gc())
+    tick(paste(s, "done"))
   }
+}
+cat(sprintf("Paper models scored so far: %d (including prior-corrected rows)\n",
+            sum(grepl("^paper_", names(P_test)))))
+block_end("06.2", cached = HIT_06)
 
-  rm(fm, d, e)
+
+# ---- 06.3 Our three models [~5 min] ------------------------------------------
+block_start("06.3", "Our three models", slow = "about 5 min")
+
+if (!HIT_06) {
+  cat("\n================ our models (02_model_utils.R) ================\n")
+  fits <- fit_all(train_m)
+  for (nm in names(fits)) {
+    add_model(paste0("ours_", nm), "ours", nm, "original", FALSE,
+              fits[[nm]]$predict(test_m),
+              if (SCORE_OOT) fits[[nm]]$predict(oot_m))
+  }
+  rm(fits)
   invisible(gc())
+  cache_save("06.2-3", c("P_test", "P_oot", "meta", "insample_rows"),
+             script = "06_paper_benchmark.R", inputs = INPUTS_06,
+             shared = PAPER_SHARED, since = "06.2")
 }
-
-
-# ---- 3. Our models ------------------------------------------------------------
-
-cat("\n================ our models (02_model_utils.R) ================\n")
-fits <- fit_all(train_m)
-for (nm in names(fits)) {
-  add_model(paste0("ours_", nm), "ours", nm, "original", FALSE,
-            fits[[nm]]$predict(test_m),
-            if (SCORE_OOT) fits[[nm]]$predict(oot_m))
-}
-rm(fits)
-invisible(gc())
 
 # Understat's own xG: a reference point, not a competitor. Their model was
 # fitted on these shots, so it scores in-sample here.
@@ -163,9 +194,12 @@ if (!REFERENCE %in% names(P_test)) {
   stop("REFERENCE model '", REFERENCE, "' was not fitted. Pick one of:\n  ",
        paste(names(P_test), collapse = "\n  "))
 }
+cat(sprintf("%d models scored on test.csv\n", length(P_test)))
+block_end("06.3", cached = HIT_06)
 
 
-# ---- 4. Held-out metrics (shared metrics() from 02) ----------------------------
+# ---- 06.4 Held-out metrics, all 24 models ------------------------------------
+block_start("06.4", "Held-out metrics, all 24 models")
 
 test_metrics <- bind_rows(lapply(names(P_test), function(nm) {
   metrics(te$status, P_test[[nm]]) %>% mutate(model = nm)
@@ -173,13 +207,19 @@ test_metrics <- bind_rows(lapply(names(P_test), function(nm) {
   left_join(meta, by = "model") %>%
   select(model, family, algorithm, sampling, prior_corrected, everything())
 
-write_csv(test_metrics, "results/06_benchmark_test_metrics.csv")
+save_table(test_metrics, "results/06_benchmark_test_metrics.csv")
 
 insample <- bind_rows(insample_rows)
-write_csv(insample, "results/06_paper_insample_vs_heldout.csv")
+save_table(insample, "results/06_paper_insample_vs_heldout.csv")
+
+show_table(arrange(test_metrics, ece), title = "Held out on test.csv, sorted by ECE",
+           cols = c("model", "auc", "log_loss", "ece"),
+           note = "  (Brier, calib_gap and the rest are in results/06_benchmark_test_metrics.csv)")
+block_end("06.4")
 
 
-# ---- 5. Match-level bootstrap against the reference ----------------------------
+# ---- 06.5 Match-level bootstrap [~5 min] -------------------------------------
+block_start("06.5", "Match-level bootstrap", slow = "about 5 min")
 
 # Shots in the same match share a game state, so they are not independent.
 # Resampling whole matches keeps that dependence inside each replicate.
@@ -210,23 +250,31 @@ if ("match_id" %in% names(test_m)) {
 }
 
 n_boot <- if (FAST_MODE) min(N_BOOT, 100) else N_BOOT
-cat(sprintf("\nBootstrap: %d replicates over %d %ss ...\n",
-            n_boot, length(groups), boot_unit))
+cat(sprintf("\n%d %s-level replicates over %d %ses\n",
+            n_boot, boot_unit, length(groups), boot_unit))
 
 point <- list(log_loss = col_logloss(y, P), brier = col_brier(y, P),
               auc = col_auc(y, P))
 
-set.seed(SEED)
-draws <- lapply(names(point), function(m) matrix(NA_real_, n_boot, ncol(P),
-                                                  dimnames = list(NULL, colnames(P))))
-names(draws) <- names(point)
-for (b in seq_len(n_boot)) {
-  idx <- unlist(groups[sample.int(length(groups), replace = TRUE)], use.names = FALSE)
-  yb  <- y[idx]
-  Pb  <- P[idx, , drop = FALSE]
-  draws$log_loss[b, ] <- col_logloss(yb, Pb)
-  draws$brier[b, ]    <- col_brier(yb, Pb)
-  draws$auc[b, ]      <- col_auc(yb, Pb)
+HIT_065 <- cache_try_load("06.5", script = "06_paper_benchmark.R",
+                          inputs = INPUTS_06, shared = PAPER_SHARED)
+if (!HIT_065) {
+  set.seed(SEED)
+  draws <- lapply(names(point), function(m) matrix(NA_real_, n_boot, ncol(P),
+                                                    dimnames = list(NULL, colnames(P))))
+  names(draws) <- names(point)
+  tick <- progress("06.5", n_boot, every = 50)
+  for (b in seq_len(n_boot)) {
+    idx <- unlist(groups[sample.int(length(groups), replace = TRUE)], use.names = FALSE)
+    yb  <- y[idx]
+    Pb  <- P[idx, , drop = FALSE]
+    draws$log_loss[b, ] <- col_logloss(yb, Pb)
+    draws$brier[b, ]    <- col_brier(yb, Pb)
+    draws$auc[b, ]      <- col_auc(yb, Pb)
+    tick()
+  }
+  cache_save("06.5", "draws", script = "06_paper_benchmark.R",
+             inputs = INPUTS_06, shared = PAPER_SHARED)
 }
 
 boot <- bind_rows(lapply(names(point), function(m) {
@@ -249,10 +297,12 @@ boot <- bind_rows(lapply(names(point), function(m) {
   mutate(reference = REFERENCE, bootstrap_unit = boot_unit, n_boot = n_boot) %>%
   left_join(meta, by = "model")
 
-write_csv(boot, "results/06_benchmark_bootstrap.csv")
+save_table(boot, "results/06_benchmark_bootstrap.csv")
+block_end("06.5", cached = HIT_065)
 
 
-# ---- 6. Out-of-time (2021+) ---------------------------------------------------
+# ---- 06.6 Out-of-time (2021+) ------------------------------------------------
+block_start("06.6", "Out-of-time (2021+)")
 
 if (SCORE_OOT) {
   seasons <- if ("season" %in% names(oot_m)) sort(unique(oot_m$season)) else NULL
@@ -269,25 +319,50 @@ if (SCORE_OOT) {
   oot_metrics <- bind_rows(oot_rows) %>%
     left_join(meta, by = "model") %>%
     select(model, season, family, algorithm, sampling, prior_corrected, everything())
-  write_csv(oot_metrics, "results/06_benchmark_oot_metrics.csv")
+  save_table(oot_metrics, "results/06_benchmark_oot_metrics.csv")
+
+  # Console view: log loss by season for ours, the paper's original-data
+  # models and Understat. Names shortened to fit; the CSV has every model.
+  short_name <- function(x) {
+    x <- sub("^understat_xG_insample$", "understat", x)
+    x <- sub("_original$", "", x)
+    x <- sub("^paper_", "p_", x)
+    x <- sub("^ours_", "o_", x)
+    x <- sub("logistic_regression", "lr", x)
+    x <- sub("random_forest", "rf", x)
+    x <- sub("xgboost", "xgb", x)
+    x <- sub("catboost", "cat", x)
+    x <- sub("lightgbm", "lgbm", x)
+    sub("ranger", "rngr", x)
+  }
+  oot_view <- oot_metrics %>%
+    filter(grepl("^ours_", model) | grepl("^paper_.*_original$", model) |
+             model == "understat_xG_insample") %>%
+    transmute(season, model = short_name(model), log_loss = round(log_loss, 4)) %>%
+    tidyr::pivot_wider(names_from = model, values_from = log_loss)
+  show_table(oot_view, title = "Out-of-time log loss by season (o_ = ours, p_ = paper)")
 }
 
 if (WRITE_PREDICTIONS) {
   id <- if ("row_id" %in% names(test_m)) test_m$row_id else seq_len(nrow(test_m))
-  write_csv(bind_cols(tibble(row_id = id, status = te$status), as_tibble(P)),
-            "results/06_benchmark_test_predictions.csv")
+  save_table(bind_cols(tibble(row_id = id, status = te$status), as_tibble(P)),
+             "results/06_benchmark_test_predictions.csv")
 }
+block_end("06.6")
 
 
-# ---- 7. Summary ---------------------------------------------------------------
+# ---- 06.7 Summary ------------------------------------------------------------
+block_start("06.7", "Summary")
 
-cat("\n--- The paper's metric code on the same models: own training rows vs test.csv ---\n")
-print(as.data.frame(
+insample_view <- (
   insample %>%
     select(model, scored_on, auc, log_loss, brier = brier_score) %>%
     mutate(scored_on = ifelse(grepl("^own", scored_on), "train_rows", "test_csv")) %>%
     tidyr::pivot_wider(names_from = scored_on, values_from = c(auc, log_loss, brier))
-), digits = 3)
+)
+show_table(insample_view, title = "The paper's metric code on the same models: own training rows vs test.csv",
+           cols = c("model", "auc_train_rows", "auc_test_csv"), digits = 3,
+           note = "  (log loss and Brier both ways are in results/06_paper_insample_vs_heldout.csv)")
 
 cat(sprintf("\n--- Held out on test.csv, sorted by log loss (reference: %s) ---\n", REFERENCE))
 cat("    diff = model - reference; for log loss and Brier, negative is better\n")
@@ -305,7 +380,8 @@ summary_tbl <- boot %>%
                                diff_ci_low_auc, diff_ci_high_auc),
             brier    = estimate_brier) %>%
   arrange(log_loss)
-print(as.data.frame(summary_tbl), digits = 4, right = FALSE)
+show_table(summary_tbl, cols = c("model", "log_loss", "ll_diff", "auc"),
+           note = "  (auc_diff and Brier are in results/06_benchmark_bootstrap.csv)")
 
 if (FAST_MODE) {
   cat("\nFAST_MODE was on: all models trained on", nrow(tr),
@@ -319,13 +395,14 @@ cat("results/06_paper_insample_vs_heldout.csv   paper's own metrics, train rows 
 cat("results/06_benchmark_bootstrap.csv         estimates, CIs, paired diffs vs reference\n")
 if (SCORE_OOT) cat("results/06_benchmark_oot_metrics.csv       2021+ overall and by season\n")
 if (WRITE_PREDICTIONS) cat("results/06_benchmark_test_predictions.csv  per-shot predictions, all models\n")
+block_end("06.7")
 
 
-# ---- 8. Benchmark plots -------------------------------------------------------
+# ---- 06.8 Figure setup -------------------------------------------------------
 
 # Everything here reads the results/06_*.csv files written above, not objects
-# in memory, so once 06 has run this section can be re-run on its own (select
-# from here to the end and run) to redraw the figures without refitting.
+# in memory, so once 06 has run, 06.8 and then any of 06.8a-06.8d can be
+# re-run on their own (Ctrl+Alt+T) to redraw the figures without refitting.
 #
 #   06_table3_vs_reproduced.png  the paper's reported Table III next to the
 #                                same models on their own training rows and on
@@ -339,6 +416,8 @@ if (WRITE_PREDICTIONS) cat("results/06_benchmark_test_predictions.csv  per-shot 
 suppressPackageStartupMessages({
   library(dplyr); library(readr); library(tidyr); library(ggplot2)
 })
+if (!exists("block_start")) source("00_console_helpers.R")
+block_start("06.8", "Figure setup")
 if (!exists("PAPER_TABLE3")) source("paper_setup.R")
 if (!exists("calibration_table")) source("02_model_utils.R")
 dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
@@ -356,10 +435,10 @@ theme_bench <- function() {
           strip.text = element_text(face = "bold"))
 }
 
+# Draws the figure in the Plots pane and saves it, same size and dpi as before.
 save_fig <- function(plot, file, width = 9, height = 6) {
-  print(plot)
-  ggsave(file.path("results/figures", file), plot,
-         width = width, height = height, dpi = 150, bg = "white")
+  show_plot(plot, file.path("results/figures", file),
+            width = width, height = height, dpi = 150)
 }
 
 f_metrics  <- "results/06_benchmark_test_metrics.csv"
@@ -372,9 +451,12 @@ bench_meta <- read_csv(f_metrics, show_col_types = FALSE)
 metric_labels <- c(auc = "AUC (higher is better)",
                    log_loss = "Log loss (lower is better)",
                    brier = "Brier (lower is better)")
+cat("Figure setup ready: 4 figures follow (06.8a-06.8d)\n")
+block_end("06.8")
 
 
-# 8a. Table III as published vs reproduced vs held out --------------------------
+# ---- 06.8a Figure: Table III vs held out -------------------------------------
+block_start("06.8a", "Figure: Table III vs held out")
 
 # The core benchmark: how much of the paper's headline performance survives
 # scoring on shots the models never saw. Our best model is the dashed line.
@@ -427,9 +509,11 @@ if (file.exists(f_insample)) {
 
   save_fig(p_table3, "06_table3_vs_reproduced.png", width = 11, height = 6.5)
 }
+block_end("06.8a")
 
 
-# 8b. Paired bootstrap differences vs the reference ------------------------------
+# ---- 06.8b Figure: bootstrap differences -------------------------------------
+block_start("06.8b", "Figure: bootstrap differences")
 
 # Raw over/under-sampled models are left out: their ~50% prior puts their log
 # loss and Brier off the scale. Their prior-corrected rows stand in for them,
@@ -469,9 +553,11 @@ if (file.exists(f_boot)) {
 
   save_fig(p_boot, "06_bootstrap_diff.png", width = 12, height = 7)
 }
+block_end("06.8b")
 
 
-# 8c. Calibration gap by decile --------------------------------------------------
+# ---- 06.8c Figure: calibration gap by decile ---------------------------------
+block_start("06.8c", "Figure: calibration gap by decile")
 
 # Same view as 03_calibration_gap_vs_understat.png, extended to the paper's
 # models. One panel per group; Understat dashed in every panel.
@@ -516,9 +602,11 @@ if (file.exists(f_preds)) {
 
   save_fig(p_calib, "06_calibration_gap.png", width = 13, height = 5.5)
 }
+block_end("06.8c")
 
 
-# 8d. Out-of-time log loss by season ---------------------------------------------
+# ---- 06.8d Figure: out-of-time log loss --------------------------------------
+block_start("06.8d", "Figure: out-of-time log loss")
 
 # Does either set of models age better? Prior-corrected resampled models are
 # left out to keep the plot readable; they are in the CSV.
@@ -550,3 +638,4 @@ if (file.exists(f_oot)) {
 }
 
 cat("results/figures/06_*.png                    benchmark plots (section 8)\n")
+block_end("06.8d")

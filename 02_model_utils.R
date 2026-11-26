@@ -1,15 +1,21 @@
 # ==============================================================================
 # 02_model_utils.R  -  shared model stage
 #
-# SOURCED, NOT RUN. `source("02_model_utils.R")` from 03 or 04.
+# SOURCED, NOT RUN. `source("02_model_utils.R")` from 03-08.
 # Defines things; fits nothing, writes nothing, prints nothing on load.
 #
 # Everything both enhancements need in common lives here, so that the model
 # compared across eras in 04 is the same object compared across families in 03.
 # Change a hyperparameter here and both analyses move together.
 #
+# 02.6 is the modular block we changed: the spline x shotType logistic regression.
+#
 # Requires 01_build_data.R to have run at least once.
 # ==============================================================================
+
+# ---- 02.0 Shared setup -------------------------------------------------------
+
+source("00_console_helpers.R")   # block banners, tables, cache; prints nothing
 
 library(dplyr)
 library(readr)
@@ -20,7 +26,7 @@ library(pROC)
 SEED <- 2026
 
 
-# ---- Paths --------------------------------------------------------------------
+# ---- 02.1 Paths --------------------------------------------------------------
 
 SPLIT_DIR <- "data/splits"
 SPLITS <- list(
@@ -32,7 +38,7 @@ SPLITS <- list(
 LEVELS_FILE <- file.path(SPLIT_DIR, "factor_levels.csv")
 
 
-# ---- Features -----------------------------------------------------------------
+# ---- 02.2 Features -----------------------------------------------------------
 
 # The paper's seven. Everything else in the CSVs (ids, league, season, era,
 # xg_understat) is metadata or benchmark, never a predictor. In particular
@@ -44,7 +50,7 @@ FEATURES    <- c("minute", "h_a", "situation", "shotType", "lastAction",
 FACTOR_COLS <- c("h_a", "situation", "shotType", "lastAction")
 
 
-# ---- Encoding contract --------------------------------------------------------
+# ---- 02.3 Encoding contract --------------------------------------------------
 
 # Levels come from the file 01 wrote, not from whatever happens to appear in the
 # split being loaded. That is what makes train, test and the out-of-time set
@@ -83,7 +89,7 @@ read_split <- function(which) {
 }
 
 
-# ---- Unseen-level handling ----------------------------------------------------
+# ---- 02.4 Unseen-level handling ----------------------------------------------
 
 # A level can be in the contract (because it exists somewhere in the archive)
 # and still be absent from the training rows. glm gives it an NA coefficient,
@@ -121,7 +127,7 @@ align_to_training <- function(df, obs, verbose = TRUE) {
 }
 
 
-# ---- Design matrix ------------------------------------------------------------
+# ---- 02.5 Design matrix ------------------------------------------------------
 
 # One-hot for xgboost. Column set is stable across splits because prep() pinned
 # the factor levels first.
@@ -132,7 +138,7 @@ to_matrix <- function(df) {
 }
 
 
-# ---- Model families -----------------------------------------------------------
+# ---- 02.6 Model families (the modified block) --------------------------------
 
 # Each fitter returns a list with $model and $predict, where $predict maps a
 # raw data frame to P(goal). Keeping that interface identical is what lets 03
@@ -159,7 +165,10 @@ fit_logreg <- function(df) {
   m <- glm(LOGREG_FORMULA, data = df[, c("status", FEATURES)], family = binomial)
   list(
     model   = m,
-    predict = function(nd) as.numeric(predict(m, prep(nd), type = "response"))
+    # quiet_known_warnings() muffles only glm's harmless "rank-deficient fit"
+    # warning (see 00_console_helpers.R); every other warning passes through.
+    predict = function(nd) quiet_known_warnings(
+      as.numeric(predict(m, prep(nd), type = "response")))
   )
 }
 
@@ -209,7 +218,7 @@ fit_all <- function(train_df, verbose = TRUE) {
 }
 
 
-# ---- Metrics ------------------------------------------------------------------
+# ---- 02.7 Metrics ------------------------------------------------------------
 
 # The paper reports discrimination only. We add calibration, because an xG value
 # is consumed as a probability, not just a ranking - a model can keep an
@@ -279,7 +288,7 @@ metrics <- function(y, p, threshold = 0.5, bins = 10) {
 }
 
 
-# ---- Calibration table --------------------------------------------------------
+# ---- 02.8 Calibration table --------------------------------------------------
 
 calibration_table <- function(y, p, bins = 10) {
   tibble(p = p, y = y) %>%
@@ -292,7 +301,7 @@ calibration_table <- function(y, p, bins = 10) {
 }
 
 
-# ---- TreeSHAP helper ----------------------------------------------------------
+# ---- 02.9 TreeSHAP helper ----------------------------------------------------
 
 # xgboost computes exact SHAP contributions for every row in one pass
 # (predcontrib), which is fast enough to run on whole eras - DALEX's

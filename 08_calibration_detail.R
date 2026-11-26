@@ -20,10 +20,14 @@
 #
 # Reads:  data/splits/train.csv, data/splits/test.csv
 # Writes: results/08_*.csv, results/figures/08_*.png
-# Runtime: ~5 min (refits 02's three families; the bootstrap is vectorised).
+# Runtime: ~15 min (refits 02's three families, then 200 bootstrap glm fits
+# per model for the calibration slope). After one full run, 08.1 and 08.4
+# reload from cache/ in RStudio in seconds.
 #
 # Requires 01_build_data.R to have run.
 # ==============================================================================
+
+# ---- 08.0 Settings and shared code -------------------------------------------
 
 N_BOOT     <- 1000
 DIST_BANDS <- c(0, 6, 12, 18, 24, Inf)   # metres, as in 07
@@ -36,23 +40,35 @@ MIN_GOALS  <- 10
 source("02_model_utils.R")
 library(tidyr)
 library(ggplot2)
+block_start("08.0", "Settings and shared code")
 
 dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
 
 cat("\n==============================================================\n")
 cat("08_calibration_detail.R  -  calibration uncertainty and subgroups\n")
 cat("==============================================================\n")
+INPUTS_08 <- c(SPLITS$train, SPLITS$test, LEVELS_FILE)
+cat(sprintf("N_BOOT = %d | MIN_GOALS = %d\nReads train.csv and test.csv; validation_UNSEEN.csv stays closed\n",
+            N_BOOT, MIN_GOALS))
+block_end("08.0")
 
 
-# ---- 1. Data and predictions --------------------------------------------------
+# ---- 08.1 Data and predictions [~5 min] --------------------------------------
+block_start("08.1", "Data and predictions", slow = "about 5 min")
 
 train_m <- read_split("train")
 test_m  <- read_split("test")
 test_m  <- align_to_training(test_m, observed_levels(train_m), verbose = TRUE)
 
-cat("\n--- Fitting on train.csv ---\n")
-fits  <- fit_all(train_m)
-preds <- lapply(fits, function(f) f$predict(test_m))
+HIT_081 <- cache_try_load("08.1", script = "08_calibration_detail.R",
+                          inputs = INPUTS_08, shared = "02_model_utils.R")
+if (!HIT_081) {
+  cat("\n--- Fitting on train.csv ---\n")
+  fits  <- fit_all(train_m)
+  preds <- lapply(fits, function(f) f$predict(test_m))
+  cache_save("08.1", "preds", script = "08_calibration_detail.R",
+             inputs = INPUTS_08, shared = "02_model_utils.R")
+}
 
 # Understat is added as a reference, on the rows that carry a value (all of
 # them in the current archive). Same caveat as 03: it is scoring in-sample.
@@ -67,9 +83,12 @@ MODELS <- names(preds)
 
 cat(sprintf("\nScoring %d test shots from %d matches.\n",
             nrow(test_m), n_distinct(test_m$match_id)))
+cat("Models:", paste(MODELS, collapse = ", "), "\n")
+block_end("08.1", cached = HIT_081)
 
 
-# ---- 2. Match-level bootstrap -------------------------------------------------
+# ---- 08.2 Match-level bootstrap weights --------------------------------------
+block_start("08.2", "Match-level bootstrap weights")
 
 # Shots in the same match share a game state, so resample whole matches. Every
 # replicate is a vector of match counts; drawing them once lets every model and
@@ -101,8 +120,13 @@ group_gaps <- function(y, p, g) {
     mutate(beyond_noise = lo > 0 | hi < 0)
 }
 
+cat(sprintf("%d match-level replicates over %d test matches, shared by every model and group\n",
+            N_BOOT, nlevels(match_f)))
+block_end("08.2")
 
-# ---- 3. Decile gaps with intervals --------------------------------------------
+
+# ---- 08.3 Decile gaps with 95% intervals -------------------------------------
+block_start("08.3", "Decile gaps with 95% intervals")
 
 # Deciles are each model's own (as in 03), fixed on the full test set; only the
 # shots inside them are resampled.
@@ -113,16 +137,20 @@ decile_gaps <- bind_rows(lapply(MODELS, function(m) {
 })) %>%
   select(model, bin, n, mean_pred, actual_rate, gap, lo, hi, beyond_noise)
 
-cat("\n--- Decile gaps with 95% match-bootstrap intervals (percentage points) ---\n")
-print(as.data.frame(decile_gaps %>%
-                      transmute(model, bin, gap = round(100 * gap, 2),
-                                lo = round(100 * lo, 2), hi = round(100 * hi, 2),
-                                beyond_noise)),
-      row.names = FALSE)
-write_csv(decile_gaps, "results/08_decile_gaps_ci.csv")
+# Console view: one row per decile, one column per model; gap in pp, with *
+# when the 95% interval excludes 0. The intervals are in the CSV.
+decile_view <- decile_gaps %>%
+  transmute(decile = bin, model,
+            gap = sprintf("%+.2f%s", 100 * gap, ifelse(beyond_noise, "*", ""))) %>%
+  pivot_wider(names_from = model, values_from = gap)
+show_table(decile_view,
+           title = "Decile gaps, pp (* = 95% match-bootstrap interval excludes 0)")
+save_table(decile_gaps, "results/08_decile_gaps_ci.csv")
+block_end("08.3")
 
 
-# ---- 4. Calibration intercept and slope ---------------------------------------
+# ---- 08.4 Calibration intercept and slope [SLOW ~10 min] ---------------------
+block_start("08.4", "Calibration intercept and slope", slow = "about 10 min")
 
 # Logistic recalibration of each model's own predictions:
 #   intercept: glm(y ~ offset(logit p)). 0 = right on average; below 0 means
@@ -145,27 +173,40 @@ cal_fit <- function(y, lp, w = NULL) {
 N_BOOT_GLM <- 200
 shot_w <- W[seq_len(N_BOOT_GLM), as.integer(match_f), drop = FALSE]
 
-cal_slopes <- bind_rows(lapply(MODELS, function(m) {
-  lp  <- logit(preds[[m]])
-  est <- cal_fit(test_m$status, lp)
-  bt  <- t(vapply(seq_len(N_BOOT_GLM), function(b) {
-    suppressWarnings(cal_fit(test_m$status, lp, w = shot_w[b, ]))
-  }, numeric(2)))
-  tibble(model = m,
-         intercept = est[["intercept"]],
-         intercept_lo = quantile(bt[, 1], 0.025, names = FALSE),
-         intercept_hi = quantile(bt[, 1], 0.975, names = FALSE),
-         slope = est[["slope"]],
-         slope_lo = quantile(bt[, 2], 0.025, names = FALSE),
-         slope_hi = quantile(bt[, 2], 0.975, names = FALSE))
-}))
+HIT_084 <- cache_try_load("08.4", script = "08_calibration_detail.R",
+                          inputs = INPUTS_08, shared = "02_model_utils.R")
+if (!HIT_084) {
+  tick <- progress("08.4", length(MODELS))
+  cal_slopes <- bind_rows(lapply(MODELS, function(m) {
+    on.exit(tick(m))   # progress line once this model is done
+    lp  <- logit(preds[[m]])
+    est <- cal_fit(test_m$status, lp)
+    bt  <- t(vapply(seq_len(N_BOOT_GLM), function(b) {
+      suppressWarnings(cal_fit(test_m$status, lp, w = shot_w[b, ]))
+    }, numeric(2)))
+    tibble(model = m,
+           intercept = est[["intercept"]],
+           intercept_lo = quantile(bt[, 1], 0.025, names = FALSE),
+           intercept_hi = quantile(bt[, 1], 0.975, names = FALSE),
+           slope = est[["slope"]],
+           slope_lo = quantile(bt[, 2], 0.025, names = FALSE),
+           slope_hi = quantile(bt[, 2], 0.975, names = FALSE))
+  }))
+  cache_save("08.4", "cal_slopes", script = "08_calibration_detail.R",
+             inputs = INPUTS_08, shared = "02_model_utils.R")
+}
 
-cat("\n--- Calibration intercept (ideal 0) and slope (ideal 1) ---\n")
-print(as.data.frame(cal_slopes), digits = 3, row.names = FALSE)
-write_csv(cal_slopes, "results/08_calibration_slope.csv")
+show_table(cal_slopes %>%
+             transmute(model,
+                       intercept = sprintf("%+.3f [%+.3f, %+.3f]", intercept, intercept_lo, intercept_hi),
+                       slope     = sprintf("%.3f [%.3f, %.3f]", slope, slope_lo, slope_hi)),
+           title = "Calibration intercept (ideal 0) and slope (ideal 1), 95% intervals")
+save_table(cal_slopes, "results/08_calibration_slope.csv")
+block_end("08.4", cached = HIT_084)
 
 
-# ---- 5. Subgroup calibration --------------------------------------------------
+# ---- 08.5 Subgroup calibration -----------------------------------------------
+block_start("08.5", "Subgroup calibration")
 
 # Three cuts:
 #   situation      penalties have a near-fixed conversion rate and sit almost
@@ -218,22 +259,29 @@ subgroups_all <- bind_rows(lapply(names(CUTS), function(cut_nm) {
 too_few <- subgroups_all %>% filter(goals < MIN_GOALS) %>% distinct(cut, group, n, goals)
 if (nrow(too_few) > 0) {
   cat(sprintf("\nNot reported (fewer than %d goals in test):\n", MIN_GOALS))
-  print(as.data.frame(too_few), row.names = FALSE)
+  show_table(too_few)
 }
 subgroups <- subgroups_all %>% filter(goals >= MIN_GOALS)
 
 cat("\n--- Subgroup gaps (percentage points); * = interval excludes 0 ---\n")
-print(as.data.frame(
-  subgroups %>%
-    transmute(cut, group, model, n,
-              gap = sprintf("%+.2f [%+.2f, %+.2f]%s", 100 * gap, 100 * lo,
-                            100 * hi, ifelse(beyond_noise, " *", ""))) %>%
-    pivot_wider(names_from = model, values_from = gap)),
-  row.names = FALSE, right = FALSE)
-write_csv(subgroups, "results/08_subgroup_gaps.csv")
+# Console view: one table per cut, model names shortened; the intervals are
+# in the CSV.
+SHORT_MODEL <- c(logistic_regression = "LR", random_forest = "RF",
+                 xgboost = "XGB", understat_xG = "Understat")
+for (cut_nm in names(CUTS)) {
+  sv <- subgroups %>%
+    filter(cut == cut_nm) %>%
+    transmute(group, n, model = SHORT_MODEL[model],
+              gap = sprintf("%+.2f%s", 100 * gap, ifelse(beyond_noise, "*", ""))) %>%
+    pivot_wider(names_from = model, values_from = gap)
+  if (nrow(sv)) show_table(sv, title = cut_nm)
+}
+save_table(subgroups, "results/08_subgroup_gaps.csv")
+block_end("08.5")
 
 
-# ---- 6. Figures ---------------------------------------------------------------
+# ---- 08.6 Figure setup -------------------------------------------------------
+block_start("08.6", "Figure setup")
 
 model_cols   <- c(logistic_regression = "#2a78d6", random_forest = "#eb6834",
                   xgboost = "#1baf7a", understat_xG = "#4a3aa7")
@@ -249,7 +297,12 @@ theme_08 <- function() {
           legend.position = "bottom",
           legend.title = element_blank())
 }
+cat("Figure setup ready: 2 figures follow (08.6a-08.6b)\n")
+block_end("08.6")
 
+
+# ---- 08.6a Figure: decile gaps with intervals --------------------------------
+block_start("08.6a", "Figure: decile gaps with intervals")
 # 6a. Decile gaps with intervals, one panel per model; the strip carries the
 #     calibration slope and intercept.
 strip_lab <- cal_slopes %>%
@@ -275,10 +328,13 @@ fig_dec <- ggplot(dg, aes(bin, 100 * gap, colour = model, shape = model)) +
        subtitle = "Above 0 = over-predicts. Faded points are within sampling noise of perfect calibration.",
        x = "Predicted-xG decile", y = "Gap (percentage points)") +
   theme_08()
-print(fig_dec)
-ggsave("results/figures/08_decile_gaps_ci.png", fig_dec,
-       width = 11, height = 8, dpi = 150, bg = "white")
+show_plot(fig_dec, "results/figures/08_decile_gaps_ci.png",
+          width = 11, height = 8, dpi = 150)
+block_end("08.6a")
 
+
+# ---- 08.6b Figure: gaps by kind of shot --------------------------------------
+block_start("08.6b", "Figure: gaps by kind of shot")
 # 6b. Subgroup gaps: one row per group, models dodged.
 sg <- subgroups %>%
   mutate(model = factor(model, levels = rev(MODELS)),
@@ -303,14 +359,13 @@ fig_sub <- ggplot(sg, aes(100 * gap, label, colour = model, shape = model)) +
   theme(strip.placement = "outside",
         strip.text.y.left = element_text(angle = 0, face = "bold", hjust = 1),
         panel.grid.major.y = element_blank())
-print(fig_sub)
-ggsave("results/figures/08_subgroup_gaps.png", fig_sub,
-       width = 12, height = 10, dpi = 150, bg = "white")
-
-
 cat("\n------------------------------------------------------------\n")
 cat("results/08_decile_gaps_ci.csv      decile gaps with intervals\n")
 cat("results/08_calibration_slope.csv   calibration intercept and slope\n")
 cat("results/08_subgroup_gaps.csv       gaps by situation, body part, distance\n")
 cat("results/figures/08_*.png           two figures\n")
 cat("------------------------------------------------------------\n")
+# The figure is drawn last, so it is what the Plots pane shows when 08 ends.
+show_plot(fig_sub, "results/figures/08_subgroup_gaps.png",
+          width = 12, height = 10, dpi = 150)
+block_end("08.6b")

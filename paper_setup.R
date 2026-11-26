@@ -11,7 +11,7 @@
 #
 # What is in paper_forester/
 #   original/          the seven Changes/ files, byte-for-byte, for reference
-#   *.R (7 files)      the same seven files with eight small patches, each
+#   *.R (7 files)      the same seven files with nine small patches, each
 #                      marked "DS340W PATCH n". Full list: PAPER_PATCHES.diff
 #   forester_*.R       forester's five internal helpers, verbatim from commit
 #                      4813a95 (2022-03-11). No commits landed between then and

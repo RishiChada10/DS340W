@@ -46,7 +46,7 @@
 # ==============================================================================
 
 
-# ---- 1. One time setup --------------------------------------------------------
+# ---- 01.1 One-time setup (commented installs) --------------------------------
 # Uncomment, run once, then comment back out. Leaving these live means
 # reinstalling seven packages and rebuilding worldfootballR on every run.
 
@@ -55,7 +55,7 @@
 # remotes::install_github("JaseZiv/worldfootballR", upgrade = "never")
 
 
-# ---- 2. Libraries and folders -------------------------------------------------
+# ---- 01.2 Libraries, folders and seed ----------------------------------------
 
 leagues      <- c("EPL", "La liga", "Serie A", "Bundesliga", "Ligue 1")
 league_paths <- file.path("data/raw_by_league",
@@ -74,6 +74,8 @@ if (!all(file.exists(league_paths))) {
 }
 library(dplyr)
 library(readr)
+source("00_console_helpers.R")   # banners, tables, timings; uses no RNG
+block_start("01.2", "Libraries, folders and seed")
 
 SEED              <- 2026   # fixes the split; do not change after the first run
 PAPER_LAST_SEASON <- 2020   # Understat labels the 2020-21 season as "2020"
@@ -90,8 +92,14 @@ dir.create("data/raw_by_league", recursive = TRUE, showWarnings = FALSE)
 dir.create("data/splits",        recursive = TRUE, showWarnings = FALSE)
 dir.create("results",            recursive = TRUE, showWarnings = FALSE)
 
+cat(sprintf("SEED = %d | PAPER_LAST_SEASON = %d | split %.0f/%.0f/%.0f | ALLOW_SPLIT_CHANGE = %s\n",
+            SEED, PAPER_LAST_SEASON, 100 * P_TRAIN, 100 * P_TEST,
+            100 * (1 - P_TRAIN - P_TEST), ALLOW_SPLIT_CHANGE))
+block_end("01.2")
 
-# ---- 3. Load the shot data ----------------------------------------------------
+
+# ---- 01.3 Load the shot data -------------------------------------------------
+block_start("01.3", "Load the shot data")
 
 cat("Loading", length(leagues), "leagues.\n\n")
 
@@ -120,9 +128,11 @@ for (lg in leagues) {
     cat(nrow(result), "shots\n")
   }
 }
+block_end("01.3")
 
 
-# ---- 4. Combine ---------------------------------------------------------------
+# ---- 01.4 Combine the five leagues -------------------------------------------
+block_start("01.4", "Combine the five leagues")
 
 files <- list.files("data/raw_by_league", pattern = "\\.csv$", full.names = TRUE)
 
@@ -136,9 +146,13 @@ dataset <- files %>%
 
 cat("Columns returned:\n")
 print(names(dataset))
+cat(sprintf("Combined: %s shots from %d files\n", format(nrow(dataset), big.mark = ","),
+            length(files)))
+block_end("01.4")
 
 
-# ---- 5. Normalise column names ------------------------------------------------
+# ---- 01.5 Normalise column names ---------------------------------------------
+block_start("01.5", "Normalise column names")
 
 # The loading functions sometimes use friendlier names than the live scraper
 # the paper used. Rename back to what the paper's code expects.
@@ -151,11 +165,13 @@ renames <- c(
   a_goals  = "away_goals"
 )
 
+renamed <- character()   # for the console line only
 for (target in names(renames)) {
   source_name <- renames[[target]]
   if (!source_name %in% names(dataset)) next
   if (!target %in% names(dataset)) {
     names(dataset)[names(dataset) == source_name] <- target
+    renamed <- c(renamed, paste0(source_name, " -> ", target, " (renamed)"))
   } else {
     # The archive switched schema at 2022: earlier seasons fill h_a, later ones
     # fill home_away and leave h_a NA. Without merging, every 2022+ shot has a
@@ -163,6 +179,7 @@ for (target in names(renames)) {
     dataset[[target]] <- dplyr::coalesce(as.character(dataset[[target]]),
                                          as.character(dataset[[source_name]]))
     dataset[[source_name]] <- NULL
+    renamed <- c(renamed, paste0(source_name, " -> ", target, " (merged)"))
   }
 }
 
@@ -193,8 +210,14 @@ if ("xG" %in% names(dataset)) {
   dataset$xg_understat <- NA_real_
 }
 
+cat("Columns renamed or merged:", if (length(renamed) == 0) "none", "\n")
+if (length(renamed)) cat(paste0("  ", renamed, "\n"), sep = "")
+cat("All", length(needed), "expected columns are present.\n")
+block_end("01.5")
 
-# ---- 6. Era tagging -----------------------------------------------------------
+
+# ---- 01.6 Era tagging --------------------------------------------------------
+block_start("01.6", "Era tagging")
 
 # The paper covers 2014-15 through 2020-21. The archive runs to the present,
 # and those later seasons are what enhancement (a) tests on, so they are
@@ -226,11 +249,13 @@ print(
     as.data.frame()
 )
 
-write_csv(dataset, "data/raw_data.csv")
+save_table(dataset, "data/raw_data.csv")
 cat("\nRaw dataset (2014-present):", nrow(dataset), "rows -> data/raw_data.csv\n")
+block_end("01.6")
 
 
-# ---- 7. Preprocessing ---------------------------------------------------------
+# ---- 01.7 Preprocessing: distance and angle ----------------------------------
+block_start("01.7", "Preprocessing: distance and angle")
 
 # Mirrors the paper's README. Two engineered features:
 #
@@ -287,10 +312,16 @@ for (v in c("player", "h_team", "a_team")) {
 
 shot_stats <- shot_stats %>% select(all_of(keep_cols))
 
-write_csv(shot_stats, "data/shot_stats.csv")
+save_table(shot_stats, "data/shot_stats.csv")
+cat(sprintf("Kept %s shots (own goals dropped) | median distance %.1f m, angle %.1f deg\n",
+            format(nrow(shot_stats), big.mark = ","),
+            median(shot_stats$distanceToGoal, na.rm = TRUE),
+            median(shot_stats$angleToGoal, na.rm = TRUE)))
+block_end("01.7")
 
 
-# ---- 8. Compare to the published figures --------------------------------------
+# ---- 01.8 Compare to the published figures -----------------------------------
+block_start("01.8", "Compare to the published figures")
 
 # Paper era only. Comparing all seasons against the paper's totals would break
 # the replication claim.
@@ -318,9 +349,11 @@ extension <- shot_stats %>% filter(era == "extension_2021_plus")
 cat(sprintf("\nOut-of-time pool (2021+): %d shots, %d matches, goal rate %.2f%%\n",
             nrow(extension), n_distinct(extension$match_id),
             100 * mean(extension$status)))
+block_end("01.8")
 
 
-# ---- 9. Category audit and the encoding contract ------------------------------
+# ---- 01.9 Category audit and encoding contract -------------------------------
+block_start("01.9", "Category audit and encoding contract")
 
 # The failure mode specific to out-of-time testing: a `lastAction` or
 # `situation` value that appears in 2021-25 but never in training. Prediction
@@ -363,15 +396,17 @@ for (v in cat_vars) {
 }
 
 factor_levels <- bind_rows(level_rows)
-write_csv(factor_levels, "data/splits/factor_levels.csv")
+save_table(factor_levels, "data/splits/factor_levels.csv")
 
 cat("Encoding contract -> data/splits/factor_levels.csv\n")
 
 paper_era <- shot_stats %>% filter(era == "paper_2014_2020")
 extension <- shot_stats %>% filter(era == "extension_2021_plus")
+block_end("01.9")
 
 
-# ---- 10. The one and only split -----------------------------------------------
+# ---- 01.10 The one and only split --------------------------------------------
+block_start("01.10", "The one and only split")
 
 # 70 / 20 / 10 stratified on `status`, inside the paper era. Everything from
 # 2021 on goes out whole as the out-of-time set - there is nothing to tune on
@@ -463,13 +498,15 @@ if (all(file.exists(split_paths))) {
 }
 rm(new_sets)
 
-write_csv(train,      "data/splits/train.csv")
-write_csv(test,       "data/splits/test.csv")
-write_csv(validation, "data/splits/validation_UNSEEN.csv")
-write_csv(oot,        "data/splits/oot_2021_plus_UNSEEN.csv")
+save_table(train,      "data/splits/train.csv")
+save_table(test,       "data/splits/test.csv")
+save_table(validation, "data/splits/validation_UNSEEN.csv")
+save_table(oot,        "data/splits/oot_2021_plus_UNSEEN.csv")
+block_end("01.10")
 
 
-# ---- 11. Verify the split -----------------------------------------------------
+# ---- 01.11 Verify the split --------------------------------------------------
+block_start("01.11", "Verify the split")
 
 summary_tbl <- bind_rows(
   tibble(set = "train",       era = "2014-2020", n = nrow(train),
@@ -489,8 +526,8 @@ summary_tbl <- bind_rows(
     goal_rate        = round(100 * goals / n, 2)
   )
 
-print(as.data.frame(summary_tbl))
-write_csv(summary_tbl, "results/01_split_summary.csv")
+show_table(summary_tbl, title = "Split summary")
+save_table(summary_tbl, "results/01_split_summary.csv")
 
 sets <- list(train = train$row_id, test = test$row_id,
              validation = validation$row_id, oot = oot$row_id)
@@ -508,9 +545,11 @@ cat("Paper era accounted for:",
 cat("Out-of-time rows:", nrow(oot), "\n")
 
 if (overlap != 0) stop("Splits overlap. Do not proceed.")
+block_end("01.11")
 
 
-# ---- 12. Drift diagnostics (model-free) ---------------------------------------
+# ---- 01.12 Drift diagnostics (model-free) ------------------------------------
+block_start("01.12", "Drift diagnostics (model-free)")
 
 # Half of enhancement (a) is measurable before a model exists. If the feature
 # distributions move between eras that is covariate shift; if the goal rate
@@ -539,8 +578,10 @@ by_season <- shot_stats %>%
   mutate(calib_gap = round(mean_xg_und - goal_rate / 100, 4)) %>%
   arrange(season_start)
 
-print(as.data.frame(by_season))
-write_csv(by_season, "results/01_drift_by_season.csv")
+show_table(by_season, cols = c("season_start", "era", "shots", "goal_rate", "mean_dist",
+                               "pct_penalty", "mean_xg_und", "calib_gap"),
+           note = "  (matches, goals, mean_angle and pct_header are in the CSV)")
+save_table(by_season, "results/01_drift_by_season.csv")
 
 # calib_gap is Understat's own calibration error for that season: mean predicted
 # xG minus the goal rate actually observed. Flat across all seasons means the
@@ -561,13 +602,13 @@ thin <- coverage %>% filter(pct_of_median < 80)
 
 if (nrow(thin) > 0) {
   cat("Seasons under 80% of their league's median match count:\n")
-  print(as.data.frame(thin))
+  show_table(thin)
   cat("Likely in-progress or partially archived. Either exclude these from\n")
   cat("drift conclusions or say in the writeup that you kept them.\n")
 } else {
   cat("All league-seasons within 80% of their league median. Nothing partial.\n")
 }
-write_csv(coverage, "results/01_season_coverage.csv")
+save_table(coverage, "results/01_season_coverage.csv")
 
 # Population stability index, paper era as reference, 2021+ as current.
 # Rule of thumb: < 0.1 negligible, 0.1-0.25 moderate, > 0.25 major.
@@ -627,12 +668,13 @@ psi_tbl <- bind_rows(
     )
   )
 
-cat("\n--- Population stability index (paper era -> 2021+) ---\n")
-print(as.data.frame(psi_tbl))
-write_csv(psi_tbl, "results/01_drift_psi.csv")
+show_table(psi_tbl, title = "Population stability index (paper era -> 2021+)")
+save_table(psi_tbl, "results/01_drift_psi.csv")
+block_end("01.12")
 
 
-# ---- 13. Files written --------------------------------------------------------
+# ---- 01.13 Files written -----------------------------------------------------
+block_start("01.13", "Files written")
 
 cat("\n------------------------------------------------------------\n")
 cat("data/shot_stats.csv                      all eras, preprocessed\n")
@@ -651,4 +693,5 @@ cat("------------------------------------------------------------\n")
 cat("Train on train.csv. Tune against test.csv only.\n")
 cat("Both UNSEEN files stay closed until the models are final.\n")
 cat("------------------------------------------------------------\n")
+block_end("01.13")
 

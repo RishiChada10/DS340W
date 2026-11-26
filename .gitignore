@@ -13,3 +13,9 @@ paper_baseline/
 *.zip
 .RDataTmp
 Rplots.pdf
+
+# Restructure: cache, run logs, pre-restructure snapshot
+cache/
+logs/
+results_before_restructure/
+results_full_run/
