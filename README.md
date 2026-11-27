@@ -48,6 +48,24 @@ so it runs on R 4.3. The originals are in `paper_forester/original/`.
 
 Run 05, 06 and 07 one at a time: each peaks at 7-8 GB of RAM.
 
+### The paper (`paper_kit/`)
+
+After 01 and 03-08 have filled `results/` and `data/splits/`, build the
+paper's figures and tables from inside the kit folder:
+
+```
+cd paper_kit
+Rscript scripts/09_paper_figures.R    # Figs. 2-7  -> paper/figures/
+Rscript scripts/10_paper_tables.R     # Tables II-VII, floats.tex, main_skeleton.tex
+cd paper && latexmk -pdf main_skeleton.tex
+```
+
+Both scripts should print `Mode: in the repo` and check every number they
+use (`paper/NUMBERS.md` lists each one with its source). Fig. 1
+(`paper/figures/fig01_study_design.tex`), Table I
+(`paper/tables/tab01_studies.tex`) and `paper/main.tex` are written by hand;
+everything else in `paper/` is generated and not committed.
+
 ### Flags
 
 - `FAST_MODE` (05, 06, 07): `TRUE` fits on a subsample so a script finishes in

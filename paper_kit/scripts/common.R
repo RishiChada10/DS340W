@@ -161,8 +161,9 @@ load_focus_shots <- function() {
                     read_csv(file.path(SPLITS, "test.csv"),  show_col_types = FALSE))
     pl <- sh %>% filter(season_start == 2020, player_id %in% FOCUS_IDS) %>%
       mutate(group = names(FOCUS_IDS)[match(player_id, FOCUS_IDS)])
-    # the paper's example match: Bayern Munich v Schalke 04, 2020-21 (match 14173)
-    mt <- sh %>% filter(match_id == 14173) %>%
+    # the paper's example match: Schalke 04 v Bayern Munich, 24 Jan 2021
+    # (match 15298, FOCUS_MATCH in 07_aggregated_profiles.R)
+    mt <- sh %>% filter(match_id == 15298) %>%
       mutate(team = ifelse(h_a == "h", h_team, a_team), group = team)
     bind_rows(pl, mt)
   } else {

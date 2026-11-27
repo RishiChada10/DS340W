@@ -1,0 +1,52 @@
+% Fig. 1: study design (full width). Needs in the preamble:
+%   \usepackage{tikz}
+%   \usetikzlibrary{arrows.meta}
+% Use inside figure*:  \resizebox{\textwidth}{!}{\input{figures/fig01_study_design.tex}}
+\begin{tikzpicture}[
+  font=\scriptsize,
+  >={Stealth[length=1.5mm]},
+  xgbox/.style={draw, rounded corners=1.5pt, align=center, inner sep=2.5pt, line width=0.4pt},
+  xgdata/.style={xgbox, fill=black!6, text width=26mm},
+  xgsplit/.style={xgbox, fill=white, text width=27mm},
+  xgstep/.style={xgbox, fill=white, text width=47mm, align=left, anchor=west},
+  xgout/.style={xgbox, fill=black!6, text width=20mm}
+]
+% data
+\node[xgdata, text width=23mm] (src) at (0,-0.45) {Understat shot events,\\ top five leagues\\(worldfootballR archive)};
+\node[xgdata] (era) at (3.35, 0.35) {2014--15 to 2020--21\\316{,}002 shots\\10.67\% goals};
+\node[xgdata] (oot) at (3.35,-1.75) {2021--22 onward\\184{,}758 shots\\10.83\% goals};
+% evaluation sets
+\node[xgsplit] (train)  at (6.75, 1.05) {Train 70\%: 221{,}200 shots};
+\node[xgsplit] (test)   at (6.75, 0.35) {Test 20\%: 63{,}200 shots};
+\node[xgsplit, dashed] (val) at (6.75,-0.5) {Validation 10\%: 31{,}602\\(sealed until models are final)};
+\node[xgsplit] (ootset) at (6.75,-1.75) {Out-of-time set\\(never used for fitting)};
+% analyses
+\node[xgstep] (a0) at (8.95, 1.75) {\textbf{Reproduce} the paper's code: as published, and a fair benchmark of its 20 variants};
+\node[xgstep] (a1) at (8.95, 0.875) {\textbf{Change 1}: calibrated LR, RF and XGBoost on the real goal rate; cross-fitting by match};
+\node[xgstep] (a2) at (8.95, 0) {\textbf{Change 2}: aggregated profiles built only from possible shots};
+\node[xgstep] (a3) at (8.95,-0.875) {\textbf{Change 3}: bootstrap bands, permutation tests, 95\% goal ranges};
+\node[xgstep] (a4) at (8.95,-1.75) {\textbf{Out-of-time test}: frozen 2014--20 models scored on 2021+ shots};
+% outcome
+\node[xgout] (res) at (15.35, 0) {Player assessment:\\goals vs.\ xG\\with intervals};
+% arrows: data -> eras
+\draw (src.east) -- (1.75,-0.45);
+\draw[->] (1.75,-0.45) |- (era.west);
+\draw[->] (1.75,-0.45) |- (oot.west);
+% era -> splits
+\draw (era.east) -- (5.15,0.35);
+\draw[->] (5.15,0.35) |- (train.west);
+\draw[->] (5.15,0.35) -- (test.west);
+\draw[->] (5.15,0.35) |- (val.west);
+\draw[->] (oot.east) -- (ootset.west);
+% train + test -> analyses
+\draw (train.east) -- (8.6,1.05);
+\draw (test.east) -- (8.6,0.35);
+\draw (8.6,1.75) -- (8.6,-0.875);
+\foreach \n in {a0,a1,a2,a3} \draw[->] (8.6,0 |- \n.west) -- (\n.west);
+\draw[->] (ootset.east) -- (a4.west);
+% changes -> outcome
+\draw (a1.east) -- (14.05,0.875);
+\draw (a3.east) -- (14.05,-0.875);
+\draw (14.05,0.875) -- (14.05,-0.875);
+\draw[->] (a2.east) -- (res.west);
+\end{tikzpicture}

@@ -1,0 +1,27 @@
+% Table I: prior xG studies compared (static; facts checked against the three papers).
+% Needs in the preamble: \usepackage{booktabs} and \usepackage{array}
+\begin{table*}[!t]
+\centering
+\caption{The three parent studies compared with this paper}
+\label{tab:studies}
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{1.75cm}
+                >{\raggedright\arraybackslash}p{3.30cm}
+                >{\raggedright\arraybackslash}p{2.35cm}
+                >{\raggedright\arraybackslash}p{2.60cm}
+                >{\raggedright\arraybackslash}p{2.35cm}
+                >{\raggedright\arraybackslash}p{2.20cm}
+                >{\raggedright\arraybackslash}p{1.55cm}}
+\toprule
+Study & Data & Features & Models & Evaluation & Calibration reported & Later seasons tested \\
+\midrule
+Mead et al.\ \cite{mead2023} & Wyscout events, top five leagues, 2017--18 (shot count not reported) & 20: shot, player and team ability, pressure & LR, MLP, RF, AdaBoost, XGBoost & Stratified 70/30 split, 10-fold CV & Brier score only & No \\
+Anzer and Bauer \cite{anzer2021} & 105{,}627 shots, Bundesliga and 2.~Bundesliga, 2013--14 to 2019--20; tracking and event data (proprietary) & Shot, defenders, goalkeeper, pressure, shooter speed & Gradient boosting (three submodels), LR, AdaBoost, RF & 60/20/20 split & Aggregate total only & Partly: 1{,}357 shots, 2020--21 \\
+Cavus and Biecek \cite{cavus2022} & 315{,}430 Understat shots, top five leagues, 2014--15 to 2020--21 & Seven event features & CatBoost, XGBoost, LightGBM, RF (forester AutoML) & 80/20 split after resampling the whole dataset & Brier score and log loss only & No \\
+\midrule
+This paper & 316{,}002 Understat shots, 2014--15 to 2020--21, plus 184{,}758 from 2021--22 on & The same seven & Spline LR, RF, XGBoost; the paper's 20 variants & Fixed 70/20/10 split; cross-fitting by match & Yes: decile gaps with intervals, ECE, intercept and slope & Yes: 2021--22 onward \\
+\bottomrule
+\end{tabular}
+\end{table*}
